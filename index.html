@@ -12,7 +12,7 @@
     <!-- Top Bar -->
     <header class="topbar">
       <div class="brand-group">
-        <div id="brandMark" class="brand-mark" aria-hidden="true">NC</div>
+        <div id="brandMark" class="brand-mark" aria-hidden="true">NCB</div>
         <div class="brand-text">
           <h1 id="headerShopName" class="brand-title">Nalam Crispy Bites</h1>
           <div class="brand-subtitle">
@@ -23,12 +23,12 @@
       </div>
 
       <div class="topbar-actions">
-        <label id="autoPrintPill" class="autoprint-pill" title="Automatically prints genuinely new orders placed after turning this ON">
+        <label id="autoPrintPill" class="autoprint-pill active" title="Automatically prints genuinely new orders placed after initial sync completes">
           <span class="switch">
-            <input id="autoPrintToggle" type="checkbox" />
+            <input id="autoPrintToggle" type="checkbox" checked />
             <span class="switch-slider"></span>
           </span>
-          <span id="autoPrintLabel" class="autoprint-label">Auto-Print: OFF</span>
+          <span id="autoPrintLabel" class="autoprint-label">Auto-Print: ON</span>
         </label>
 
         <button id="btnOpenSettings" type="button" class="btn btn-secondary">
@@ -56,7 +56,7 @@
           id="orderSearchInput"
           type="search"
           class="search-input"
-          placeholder="Search Order # (e.g. 12, 012, NS-012)"
+          placeholder="Search Order # (e.g. 3, 003, NCB-003)"
           autocomplete="off"
         />
         <button

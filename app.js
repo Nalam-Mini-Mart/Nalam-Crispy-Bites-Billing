@@ -61,10 +61,11 @@ let midnightTimerId = null;
 const historyOrdersMap = new Map();
 let unsubscribeHistory = null;
 
-// Auto-Print anti-flood engine (strictly OFF on page load)
-let autoPrintEnabled = false;
-let autoPrintArmedAtMs = 0;
+// Auto-Print anti-flood engine (defaults ON, strictly guarded against initial-load & backlog floods)
+let autoPrintEnabled = true;
+let autoPrintArmedAtMs = Date.now();
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+const MAX_AUTO_PRINT_AGE_MS = 5 * 60 * 1000; // Prevent long offline reconnect backlogs from flooding
 const printQueue = [];
 let isPrinting = false;
 let toastTimerId = null;
@@ -145,6 +146,9 @@ const el = {
    Initialization
    ========================================================================== */
 function init() {
+  el.autoPrintToggle.checked = autoPrintEnabled;
+  el.autoPrintPill.classList.toggle("active", autoPrintEnabled);
+  el.autoPrintLabel.textContent = autoPrintEnabled ? "Auto-Print: ON" : "Auto-Print: OFF";
   applyBranding();
   syncDateButtonsUI();
   bindEvents();
@@ -196,10 +200,12 @@ function matchOrderSearch(order, rawQuery) {
   if (!q) return { matched: true, exactRank: 0 };
 
   const orderNum = Number(order.orderNumber) || 0;
-  const formatted = formatOrderNumber(orderNum).toLowerCase(); // e.g. ns-012
+  const formattedNcb = formatOrderNumber(orderNum).toLowerCase(); // e.g. ncb-003
+  const formattedNs = `ns-${String(Math.trunc(orderNum > 0 ? orderNum : 0)).padStart(3, "0")}`; // legacy KDS prefix
   const compactQuery = q
     .replaceAll("#", "")
     .replaceAll("order", "")
+    .replaceAll("ncb", "")
     .replaceAll("ns", "")
     .replaceAll("-", "")
     .replace(/\s+/g, "");
@@ -221,7 +227,13 @@ function matchOrderSearch(order, rawQuery) {
     return { matched: false, exactRank: 99 };
   }
 
-  if (formatted.includes(q) || formatted.replaceAll("-", "").includes(q.replaceAll("-", ""))) {
+  const normalizedQ = q.replaceAll("-", "").replace(/\s+/g, "");
+  if (
+    formattedNcb.includes(q) ||
+    formattedNcb.replaceAll("-", "").includes(normalizedQ) ||
+    formattedNs.includes(q) ||
+    formattedNs.replaceAll("-", "").includes(normalizedQ)
+  ) {
     return { matched: true, exactRank: 0 };
   }
   return { matched: false, exactRank: 99 };
@@ -373,6 +385,7 @@ function subscribeTodayOrders() {
 
       if (wasInitialLoad) {
         todayInitialLoaded = true;
+        autoPrintArmedAtMs = Math.max(autoPrintArmedAtMs, Date.now());
       }
 
       // If Customize Bill modal is open for a Today order, refresh live preview smoothly
@@ -489,8 +502,10 @@ function maybeQueueAutoPrint(order) {
   const createdDate = toDateSafe(order.createdAt);
   const createdMs = createdDate ? createdDate.getTime() : Date.now();
 
-  // Critical anti-flood guard: ignore backlog orders created before Auto-Print was armed
-  if (createdMs < autoPrintArmedAtMs - CLOCK_SKEW_TOLERANCE_MS) {
+  // Critical anti-flood guard: ignore orders created before Auto-Print was armed
+  // or stale backlogs arriving after a long offline disconnect (> 5 min old)
+  const ageMs = Date.now() - createdMs;
+  if (createdMs < autoPrintArmedAtMs - CLOCK_SKEW_TOLERANCE_MS || ageMs > MAX_AUTO_PRINT_AGE_MS) {
     return;
   }
 
@@ -579,6 +594,7 @@ function processPrintQueue() {
   }
 
   let finished = false;
+  let fallbackTimer = null;
   const finishJob = () => {
     if (finished) return;
     finished = true;
@@ -592,20 +608,17 @@ function processPrintQueue() {
     }, 300);
   };
 
-  window.addEventListener("afterprint", finishJob, { once: true });
-  const fallbackTimer = setTimeout(finishJob, 4000);
-
-  // Brief micro-frame lets DOM paint #printArea cleanly before Chromium snapshots it
-  requestAnimationFrame(() => {
-    setTimeout(() => {
-      try {
-        window.print();
-      } catch (err) {
-        console.error("window.print error:", err);
-        finishJob();
-      }
-    }, 40);
-  });
+  // Use direct setTimeout (not requestAnimationFrame) so minimized/background tabs still auto-print silently
+  setTimeout(() => {
+    window.addEventListener("afterprint", finishJob, { once: true });
+    fallbackTimer = setTimeout(finishJob, 4000);
+    try {
+      window.print();
+    } catch (err) {
+      console.error("window.print error:", err);
+      finishJob();
+    }
+  }, 60);
 }
 
 function updateQueuePill() {
@@ -629,8 +642,12 @@ function applyBranding() {
   const words = name.trim().split(/\s+/).filter(Boolean);
   const initials =
     words.length >= 2
-      ? (words[0][0] + words[1][0]).toUpperCase()
-      : (name.slice(0, 2) || "NC").toUpperCase();
+      ? words
+          .slice(0, 3)
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase()
+      : (name.slice(0, 3) || "NCB").toUpperCase();
   el.brandMark.textContent = initials;
 }
 

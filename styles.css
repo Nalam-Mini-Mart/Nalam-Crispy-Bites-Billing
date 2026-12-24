@@ -100,17 +100,20 @@ textarea {
 }
 
 .brand-mark {
-  width: 44px;
+  min-width: 50px;
   height: 44px;
+  padding: 0 8px;
   border-radius: 12px;
   background: linear-gradient(135deg, var(--primary), var(--flame));
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 800;
-  font-size: 18px;
+  font-size: 14.5px;
+  line-height: 1;
   color: #fff;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.7px;
+  white-space: nowrap;
   box-shadow: 0 4px 14px rgba(255, 87, 34, 0.4);
   flex-shrink: 0;
 }

@@ -22,8 +22,8 @@ export function formatMoney(amount) {
 
 export function formatOrderNumber(orderNumber) {
   const num = Number(orderNumber);
-  if (!Number.isFinite(num) || num <= 0) return "NS-000";
-  return `NS-${String(Math.trunc(num)).padStart(3, "0")}`;
+  if (!Number.isFinite(num) || num <= 0) return "NCB-000";
+  return `NCB-${String(Math.trunc(num)).padStart(3, "0")}`;
 }
 
 /**
