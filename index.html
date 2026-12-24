@@ -18,19 +18,17 @@
           <div class="brand-subtitle">
             <span id="connDot" class="conn-dot"></span>
             <span id="connLabel">Connecting to Firebase...</span>
-            <span class="meta-sep" aria-hidden="true">&bull;</span>
-            <span id="agentStatusPill" class="agent-pill" title="Status of the local Windows Print Agent">Agent: Checking...</span>
           </div>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <label id="autoPrintPill" class="autoprint-pill active" title="Controls the local Windows Print Agent remotely (keeps auto-printing even when Chrome is closed)">
+        <label id="autoPrintPill" class="autoprint-pill" title="Automatically prints genuinely new orders placed after initial sync completes">
           <span class="switch">
-            <input id="autoPrintToggle" type="checkbox" checked />
+            <input id="autoPrintToggle" type="checkbox" />
             <span class="switch-slider"></span>
           </span>
-          <span id="autoPrintLabel" class="autoprint-label">Auto-Print: ON</span>
+          <span id="autoPrintLabel" class="autoprint-label">Auto-Print</span>
         </label>
 
         <button id="btnOpenSettings" type="button" class="btn btn-secondary">
@@ -81,6 +79,9 @@
         <span id="statEditedWrap" class="stat-pill notice hidden">
           Edited After Print: <strong id="statEdited">0</strong>
         </span>
+        <span id="statQueueWrap" class="stat-pill queue hidden">
+          Print Queue: <strong id="statQueue">0</strong>
+        </span>
       </div>
       <div id="todayWatchHint" class="form-hint" style="margin:0;"></div>
     </div>
@@ -88,7 +89,7 @@
     <!-- Error / Notice Banners -->
     <div id="firebaseErrorBanner" class="banner-warning hidden"></div>
     <div id="autoPrintAwayBanner" class="banner-info hidden">
-      Auto-Print is ON &mdash; your Windows Print Agent continues watching Today's live orders even while you view another date.
+      Auto-Print is ON and continues watching Today's live orders in the background while you view another date.
     </div>
 
     <!-- Orders Grid -->
@@ -208,6 +209,17 @@
 
           <div class="form-hint">
             Saved exclusively in the isolated Firebase document <code>billing_web_settings/default</code> so updates sync across all billing laptops without touching KDS data.
+          </div>
+
+          <div class="diag-panel">
+            <div class="diag-header">
+              <span class="diag-title">Auto-Print Diagnostics</span>
+              <button id="btnClearDiagLog" type="button" class="diag-clear-btn">Clear</button>
+            </div>
+            <div id="diagMeta" class="diag-meta"></div>
+            <div id="diagLogList" class="diag-list">
+              <div class="diag-empty">No events recorded yet.</div>
+            </div>
           </div>
         </div>
         <div class="modal-footer">

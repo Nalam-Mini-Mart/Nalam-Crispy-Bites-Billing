@@ -17,8 +17,6 @@ import {
   ORDERS_COLLECTION,
   SETTINGS_COLLECTION,
   SETTINGS_DOC_ID,
-  PRINT_LOG_COLLECTION,
-  AGENT_STATUS_DOC_ID,
   DEFAULT_SETTINGS
 } from "./firebase-config.js";
 
@@ -39,9 +37,56 @@ import {
 } from "./receipt.js";
 
 /* ==========================================================================
-   Local Storage Keys (browser-local Printed markers only)
+   Local Storage Keys (browser-local Printed markers & per-device Auto-Print)
    ========================================================================== */
 const PRINTED_STORAGE_KEY = "nalam_billing_printed_v1";
+const AUTOPRINT_STORAGE_KEY = "nalam_billing_autoprint_v1";
+
+/* ==========================================================================
+   Device Detection (Smart per-device Auto-Print default)
+   ========================================================================== */
+function isMobileOrTabletDevice() {
+  if (typeof navigator === "undefined") return false;
+  if (navigator.userAgentData && navigator.userAgentData.mobile === true) return true;
+  const ua = navigator.userAgent || "";
+  if (/android|iphone|ipad|ipod|mobile|tablet|silk|kindle|playbook|opera mini|iemobile/i.test(ua)) {
+    return true;
+  }
+  const touchPoints = navigator.maxTouchPoints || 0;
+  // iPadOS Desktop Mode reports Macintosh + touchPoints > 1
+  if (navigator.platform === "MacIntel" && touchPoints > 1) return true;
+  // Android phones in Desktop Mode strip "Mobile"/"Android" but retain coarse touch + small screen
+  const coarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  const minScreenDim =
+    typeof window !== "undefined" && window.screen
+      ? Math.min(window.screen.width || 9999, window.screen.height || 9999)
+      : 9999;
+  if (coarsePointer && touchPoints > 0 && minScreenDim <= 900) return true;
+  return false;
+}
+
+function loadAutoPrintPreference(isMobileDevice) {
+  if (isMobileDevice) return false;
+  try {
+    const saved = localStorage.getItem(AUTOPRINT_STORAGE_KEY);
+    if (saved === "false") return false;
+    if (saved === "true") return true;
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return true; // Default ON on desktop/laptop
+}
+
+function saveAutoPrintPreference(enabled) {
+  try {
+    localStorage.setItem(AUTOPRINT_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {
+    // Ignore storage access restrictions
+  }
+}
 
 /* ==========================================================================
    Application State
@@ -52,36 +97,40 @@ let settings = { ...DEFAULT_SETTINGS };
 let todayDateKey = getLocalDateKey(new Date());
 let activeViewDateKey = todayDateKey; // Today, Yesterday, or any custom YYYY-MM-DD
 
-// Always-on Today live monitor (keeps UI, Edited-After-Print badges, and live edits synced)
+// Always-on Today live monitor (keeps Auto-Print active even while viewing past dates)
 const todayOrdersMap = new Map();
+const todayKnownIds = new Set();
+let todayInitialLoaded = false;
 let unsubscribeToday = null;
 let midnightTimerId = null;
 
-// Separate read-only history viewer listener
+// Separate read-only history viewer listener (never feeds Auto-Print)
 const historyOrdersMap = new Map();
 let unsubscribeHistory = null;
 
-// Remote print-log sync (`billing_web_print_log`) + Windows Print Agent heartbeat
-const remotePrintedMap = new Map();
-let unsubscribePrintLog = null;
-let unsubscribeAgentStatus = null;
-let agentStatus = null;
-let agentStatusLoaded = false;
-let agentFreshnessTimerId = null;
-const AGENT_ONLINE_TTL_MS = 3 * 60 * 1000;
-
-// Shared remote Auto-Print master toggle (controls local Windows Print Agent via Firestore settings)
-let autoPrintEnabled = true;
-let autoPrintSaving = false;
+// Per-device Auto-Print anti-flood engine
+const isMobileDevice = isMobileOrTabletDevice();
+let autoPrintEnabled = loadAutoPrintPreference(isMobileDevice);
+let autoPrintArmedAtMs = autoPrintEnabled ? Date.now() : 0;
+// Generous 10-min skew/age window prevents phone-vs-laptop clock drift from silently dropping
+// new live orders, while still blocking stale offline backlogs (>10 min old) from flooding paper.
+const CLOCK_SKEW_TOLERANCE_MS = 10 * 60 * 1000;
+const MAX_AUTO_PRINT_AGE_MS = 10 * 60 * 1000;
+const printQueue = [];
 let isPrinting = false;
-let activePrintJobToken = 0;
+let releaseLockTimerId = null;
+let activePrintCleanup = null;
 let toastTimerId = null;
+
+// In-memory diagnostics log (shown inside Settings)
+const MAX_DIAG_ENTRIES = 25;
+const diagLogs = [];
 
 // Currently open Customize Bill order
 let customizingOrderId = null;
 let customizingOriginalDate = null;
 
-// Browser-local printed receipt tracker: { [orderId]: { printedAtMs, fingerprint } }
+// Browser-local printed receipt tracker: { [orderId]: { printedAt, fingerprint } }
 let printedMap = loadPrintedMap();
 
 /* ==========================================================================
@@ -92,7 +141,6 @@ const el = {
   headerShopName: document.getElementById("headerShopName"),
   connDot: document.getElementById("connDot"),
   connLabel: document.getElementById("connLabel"),
-  agentStatusPill: document.getElementById("agentStatusPill"),
 
   autoPrintPill: document.getElementById("autoPrintPill"),
   autoPrintToggle: document.getElementById("autoPrintToggle"),
@@ -111,6 +159,8 @@ const el = {
   statCompleted: document.getElementById("statCompleted"),
   statEditedWrap: document.getElementById("statEditedWrap"),
   statEdited: document.getElementById("statEdited"),
+  statQueueWrap: document.getElementById("statQueueWrap"),
+  statQueue: document.getElementById("statQueue"),
   todayWatchHint: document.getElementById("todayWatchHint"),
 
   firebaseErrorBanner: document.getElementById("firebaseErrorBanner"),
@@ -143,28 +193,84 @@ const el = {
   setShopAddress: document.getElementById("setShopAddress"),
   setFooterText: document.getElementById("setFooterText"),
   setShowSubItems: document.getElementById("setShowSubItems"),
+  btnClearDiagLog: document.getElementById("btnClearDiagLog"),
+  diagMeta: document.getElementById("diagMeta"),
+  diagLogList: document.getElementById("diagLogList"),
 
   toast: document.getElementById("toast"),
   printArea: document.getElementById("printArea")
 };
 
 /* ==========================================================================
+   Diagnostics Log Helpers (Settings modal + Browser Console)
+   ========================================================================== */
+function recordDiag(level, message) {
+  const now = new Date();
+  const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+  diagLogs.unshift({ time: timeStr, level, message });
+  if (diagLogs.length > MAX_DIAG_ENTRIES) {
+    diagLogs.length = MAX_DIAG_ENTRIES;
+  }
+  const consoleFn = level === "error" ? console.error : level === "skip" ? console.warn : console.info;
+  consoleFn(`[NCB Auto-Print ${timeStr}] ${message}`);
+  if (!el.settingsModal.classList.contains("hidden")) {
+    renderDiagnostics();
+  }
+}
+
+function renderDiagnostics() {
+  if (!el.diagMeta || !el.diagLogList) return;
+  const modeLabel = isMobileDevice ? "Mobile/Tablet (Auto-Print locked OFF)" : "Desktop/Laptop";
+  const armedLabel =
+    autoPrintEnabled && autoPrintArmedAtMs > 0
+      ? formatReceiptTime(new Date(autoPrintArmedAtMs))
+      : "—";
+  el.diagMeta.textContent = `Device: ${modeLabel} • Today synced: ${todayOrdersMap.size} • Armed: ${armedLabel} • Skew/age guard: 10m`;
+
+  if (diagLogs.length === 0) {
+    el.diagLogList.innerHTML = `<div class="diag-empty">No events recorded yet.</div>`;
+    return;
+  }
+  el.diagLogList.innerHTML = diagLogs
+    .map(
+      (entry) =>
+        `<div class="diag-entry ${escapeHtml(entry.level)}">[${escapeHtml(entry.time)}] ${escapeHtml(entry.message)}</div>`
+    )
+    .join("");
+}
+
+function syncAutoPrintUI() {
+  el.autoPrintToggle.checked = autoPrintEnabled;
+  el.autoPrintToggle.disabled = isMobileDevice;
+  el.autoPrintPill.classList.toggle("active", autoPrintEnabled);
+  el.autoPrintPill.classList.toggle("disabled-mobile", isMobileDevice);
+  el.autoPrintLabel.textContent = isMobileDevice
+    ? "Auto-Print: OFF (Mobile)"
+    : autoPrintEnabled
+      ? "Auto-Print: ON"
+      : "Auto-Print: OFF";
+}
+
+/* ==========================================================================
    Initialization
    ========================================================================== */
 function init() {
-  applyAutoPrintToggleUI();
+  syncAutoPrintUI();
   applyBranding();
   syncDateButtonsUI();
   bindEvents();
+  recordDiag(
+    "info",
+    isMobileDevice
+      ? "Initialized on mobile/tablet — Auto-Print forced OFF; manual Print runs synchronously."
+      : `Initialized on desktop/laptop — Auto-Print default ${autoPrintEnabled ? "ON" : "OFF"}.`
+  );
 
   try {
     const app = initializeApp(firebaseConfig);
     db = getFirestore(app);
     subscribeSettings();
     subscribeTodayOrders();
-    subscribePrintLog(activeViewDateKey);
-    subscribeAgentStatus();
-    agentFreshnessTimerId = setInterval(renderAgentStatus, 30_000);
     scheduleMidnightRollover();
   } catch (err) {
     setConnectionStatus("error", "Firebase init failed");
@@ -282,64 +388,20 @@ function savePrintedMap() {
 
 function markOrderPrinted(order) {
   if (!order || !order.orderId || order.orderId === "TEST_PRINT") return;
-  const nowMs = Date.now();
-  const fingerprint = computeOrderPrintFingerprint(order);
-  const createdDate = toDateSafe(order.createdAt) || new Date(nowMs);
-  const dateKey = getLocalDateKey(createdDate);
-
   printedMap[order.orderId] = {
-    printedAt: nowMs,
-    printedAtMs: nowMs,
-    fingerprint
+    printedAt: Date.now(),
+    fingerprint: computeOrderPrintFingerprint(order)
   };
   savePrintedMap();
-
-  // Best-effort sync to isolated `billing_web_print_log/{orderId}` so all laptops & phones show ✓ Printed
-  if (db) {
-    setDoc(
-      doc(db, PRINT_LOG_COLLECTION, order.orderId),
-      {
-        orderId: order.orderId,
-        orderNumber: Number(order.orderNumber) || 0,
-        dateKey,
-        printedAt: serverTimestamp(),
-        printedAtMs: nowMs,
-        fingerprint,
-        source: "web-manual"
-      },
-      { merge: true }
-    ).catch((err) => {
-      console.warn("Print log sync skipped:", err?.message || err);
-    });
-  }
-}
-
-function getPrintEntryTimestampMs(entry) {
-  if (!entry || typeof entry !== "object") return 0;
-  const direct = Number(entry.printedAtMs);
-  if (Number.isFinite(direct) && direct > 0) return direct;
-  const legacy = Number(entry.printedAt);
-  if (Number.isFinite(legacy) && legacy > 0) return legacy;
-  const d = toDateSafe(entry.printedAt);
-  return d ? d.getTime() : 0;
 }
 
 function getPrintState(order) {
-  const id = order?.orderId;
-  if (!id) return { printed: false, editedAfterPrint: false };
-  const localEntry = printedMap[id] || null;
-  const remoteEntry = remotePrintedMap.get(id) || null;
-  if (!localEntry && !remoteEntry) return { printed: false, editedAfterPrint: false };
-
-  let chosen = localEntry;
-  if (remoteEntry && (!localEntry || getPrintEntryTimestampMs(remoteEntry) >= getPrintEntryTimestampMs(localEntry))) {
-    chosen = remoteEntry;
-  }
-
+  const entry = printedMap[order?.orderId];
+  if (!entry) return { printed: false, editedAfterPrint: false };
   const currentFp = computeOrderPrintFingerprint(order);
   const editedAfterPrint =
-    typeof chosen === "object" && chosen.fingerprint
-      ? chosen.fingerprint !== currentFp
+    typeof entry === "object" && entry.fingerprint
+      ? entry.fingerprint !== currentFp
       : false;
   return { printed: true, editedAfterPrint };
 }
@@ -355,12 +417,6 @@ function normalizeOrderDoc(docSnap) {
   };
 }
 
-function applyAutoPrintToggleUI() {
-  el.autoPrintToggle.checked = autoPrintEnabled;
-  el.autoPrintPill.classList.toggle("active", autoPrintEnabled);
-  el.autoPrintLabel.textContent = autoPrintEnabled ? "Auto-Print: ON" : "Auto-Print: OFF";
-}
-
 function subscribeSettings() {
   const settingsRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
   onSnapshot(
@@ -373,22 +429,12 @@ function subscribeSettings() {
           shopAddress:
             data.shopAddress !== undefined ? String(data.shopAddress) : DEFAULT_SETTINGS.shopAddress,
           footerText: data.footerText !== undefined ? String(data.footerText) : "",
-          showComboSubItems: Boolean(data.showComboSubItems),
-          autoPrintEnabled:
-            data.autoPrintEnabled !== undefined
-              ? Boolean(data.autoPrintEnabled)
-              : DEFAULT_SETTINGS.autoPrintEnabled
+          showComboSubItems: Boolean(data.showComboSubItems)
         };
       } else {
         settings = { ...DEFAULT_SETTINGS };
       }
-
-      if (!autoPrintSaving) {
-        autoPrintEnabled = Boolean(settings.autoPrintEnabled);
-        applyAutoPrintToggleUI();
-      }
       applyBranding();
-      syncDateButtonsUI();
       renderOrdersView();
       if (!el.customizeModal.classList.contains("hidden")) {
         refreshCustomizePreview();
@@ -401,102 +447,6 @@ function subscribeSettings() {
   );
 }
 
-function subscribePrintLog(dateKey) {
-  if (unsubscribePrintLog) {
-    unsubscribePrintLog();
-    unsubscribePrintLog = null;
-  }
-  remotePrintedMap.clear();
-
-  if (!db || !dateKey) return;
-  const logQuery = query(
-    collection(db, PRINT_LOG_COLLECTION),
-    where("dateKey", "==", dateKey)
-  );
-
-  unsubscribePrintLog = onSnapshot(
-    logQuery,
-    (snapshot) => {
-      for (const change of snapshot.docChanges()) {
-        const id = change.doc.id;
-        if (id === AGENT_STATUS_DOC_ID) continue;
-        if (change.type === "removed") {
-          remotePrintedMap.delete(id);
-        } else {
-          remotePrintedMap.set(id, change.doc.data() || {});
-        }
-      }
-      renderOrdersView();
-    },
-    (err) => {
-      console.warn("Print log listener warning:", err);
-    }
-  );
-}
-
-function subscribeAgentStatus() {
-  if (unsubscribeAgentStatus) {
-    unsubscribeAgentStatus();
-    unsubscribeAgentStatus = null;
-  }
-  if (!db) return;
-
-  unsubscribeAgentStatus = onSnapshot(
-    doc(db, PRINT_LOG_COLLECTION, AGENT_STATUS_DOC_ID),
-    (snapshot) => {
-      agentStatusLoaded = true;
-      agentStatus = snapshot.exists() ? snapshot.data() || {} : null;
-      renderAgentStatus();
-    },
-    (err) => {
-      console.warn("Agent status listener warning:", err);
-      agentStatusLoaded = true;
-      agentStatus = null;
-      renderAgentStatus();
-    }
-  );
-}
-
-function renderAgentStatus() {
-  const pill = el.agentStatusPill;
-  if (!pill) return;
-
-  if (!agentStatusLoaded) {
-    pill.className = "agent-pill";
-    pill.textContent = "Agent: Checking...";
-    pill.title = "Checking local Windows Print Agent heartbeat";
-    return;
-  }
-
-  const lastSeenMs = getPrintEntryTimestampMs({
-    printedAtMs: agentStatus?.lastSeenAtMs,
-    printedAt: agentStatus?.lastSeenAt
-  });
-  const isFresh = lastSeenMs > 0 && Date.now() - lastSeenMs <= AGENT_ONLINE_TTL_MS;
-  const isOnline = Boolean(agentStatus?.online) && isFresh;
-
-  if (!isOnline) {
-    pill.className = "agent-pill offline";
-    pill.textContent = "Agent: Offline";
-    pill.title = lastSeenMs
-      ? `Windows Print Agent last seen ${Math.max(1, Math.round((Date.now() - lastSeenMs) / 60000))} min ago`
-      : "Windows Print Agent has not connected yet";
-    return;
-  }
-
-  if (agentStatus?.printerOnline === false) {
-    const reason = String(agentStatus?.printerStatus || "Offline");
-    pill.className = "agent-pill warn";
-    pill.textContent = "Agent: Printer Offline";
-    pill.title = `Printer issue: ${reason}`;
-    return;
-  }
-
-  pill.className = "agent-pill online";
-  pill.textContent = "Agent: Online";
-  pill.title = `Connected to ${agentStatus?.printerName || "thermal printer"}`;
-}
-
 function subscribeTodayOrders() {
   if (unsubscribeToday) {
     unsubscribeToday();
@@ -504,6 +454,8 @@ function subscribeTodayOrders() {
   }
 
   todayOrdersMap.clear();
+  todayKnownIds.clear();
+  todayInitialLoaded = false;
 
   const { start, end } = getDayBoundsFromKey(todayDateKey);
   const todayQuery = query(
@@ -521,14 +473,37 @@ function subscribeTodayOrders() {
       hideFirebaseError();
       setConnectionStatus("online", "Live • Connected");
 
-      for (const change of snapshot.docChanges()) {
+      const wasInitialLoad = !todayInitialLoaded;
+      const changes = snapshot.docChanges();
+
+      for (const change of changes) {
         const id = change.doc.id;
         if (change.type === "removed") {
           todayOrdersMap.delete(id);
+          removeFromPrintQueue(id);
           continue;
         }
+
         const order = normalizeOrderDoc(change.doc);
         todayOrdersMap.set(order.orderId, order);
+
+        if (wasInitialLoad) {
+          // Silently seed all already-existing orders — NEVER auto-print on initial load
+          todayKnownIds.add(id);
+          todayKnownIds.add(order.orderId);
+        } else if (change.type === "added" && !todayKnownIds.has(id) && !todayKnownIds.has(order.orderId)) {
+          todayKnownIds.add(id);
+          todayKnownIds.add(order.orderId);
+          maybeQueueAutoPrint(order);
+        }
+      }
+
+      if (wasInitialLoad) {
+        todayInitialLoaded = true;
+        recordDiag(
+          "info",
+          `Initial sync complete: seeded ${todayOrdersMap.size} existing order(s) (no auto-print).`
+        );
       }
 
       // If Customize Bill modal is open for a Today order, refresh live preview smoothly
@@ -620,9 +595,11 @@ function scheduleMidnightRollover() {
     const newToday = getLocalDateKey(new Date());
     const wasViewingToday = activeViewDateKey === todayDateKey;
     todayDateKey = newToday;
+    if (autoPrintEnabled) {
+      autoPrintArmedAtMs = Date.now();
+    }
     if (wasViewingToday) {
       activeViewDateKey = newToday;
-      subscribePrintLog(newToday);
     }
     syncDateButtonsUI();
     subscribeTodayOrders();
@@ -632,69 +609,222 @@ function scheduleMidnightRollover() {
 }
 
 /* ==========================================================================
-   Synchronous Manual Print (Mobile + Desktop Compatible)
-   - Zero `setTimeout` before `window.print()` so mobile browsers ALWAYS keep
-     their user-activation token and open the print dialog / printer picker.
-   - Never wipes `#printArea` on a 4-second fallback timer (prevents blank PDFs
-     while mobile users pick a printer).
-   - Automatic background printing is handled solely by E:\NalamPrintAgent.
+   Auto-Print Anti-Flood Guard & Shared Print Engine
    ========================================================================== */
-function printReceiptNow({
-  order,
-  overrideDate = null,
-  showComboSubItems = null,
-  settingsOverride = null,
-  isTest = false
-}) {
-  if (!order) return;
-  if (isPrinting) {
-    showToast("Print dialog is already open — finish or cancel it first", "info");
+function maybeQueueAutoPrint(order) {
+  const orderLabel = `#${formatOrderNumber(order?.orderNumber)}`;
+  if (isMobileDevice) {
+    recordDiag("skip", `Skipped ${orderLabel}: mobile/tablet device.`);
+    return;
+  }
+  if (!autoPrintEnabled) {
+    recordDiag("skip", `Skipped ${orderLabel}: Auto-Print is OFF.`);
+    return;
+  }
+  if (!todayInitialLoaded) {
+    recordDiag("skip", `Skipped ${orderLabel}: initial sync not finished.`);
+    return;
+  }
+  if (!order?.orderId) {
+    recordDiag("skip", `Skipped order: missing orderId.`);
+    return;
+  }
+  if (printedMap[order.orderId]) {
+    recordDiag("skip", `Skipped ${orderLabel}: already marked Printed.`);
+    return;
+  }
+  if (computeBillSummary(order).activeItems.length === 0) {
+    recordDiag("skip", `Skipped ${orderLabel}: 0 active billable items.`);
+    showToast(`Skipped auto-print ${orderLabel} (no active items)`, "error");
     return;
   }
 
+  const createdDate = toDateSafe(order.createdAt);
+  const nowMs = Date.now();
+  const createdMs = createdDate ? createdDate.getTime() : nowMs;
+  const ageMs = nowMs - createdMs;
+
+  // Anti-flood guard with generous 10m clock-skew tolerance so Android-vs-laptop drift
+  // never silently drops a live order, while stale offline backlogs (>10m) stay silent.
+  if (createdMs < autoPrintArmedAtMs - CLOCK_SKEW_TOLERANCE_MS) {
+    const minsBefore = Math.max(1, Math.round((autoPrintArmedAtMs - createdMs) / 60_000));
+    recordDiag("skip", `Skipped ${orderLabel}: timestamp ${minsBefore}m before Auto-Print armed (check phone/laptop clock).`);
+    showToast(`Skipped auto-print ${orderLabel} (older than 10m / clock skew)`, "error");
+    return;
+  }
+  if (ageMs > MAX_AUTO_PRINT_AGE_MS) {
+    const ageMins = Math.max(1, Math.round(ageMs / 60_000));
+    recordDiag("skip", `Skipped ${orderLabel}: stale backlog (${ageMins}m old).`);
+    showToast(`Skipped auto-print ${orderLabel} (${ageMins}m old backlog)`, "error");
+    return;
+  }
+
+  if (printQueue.some((job) => job.kind === "auto" && job.orderId === order.orderId)) {
+    return;
+  }
+
+  printQueue.push({ kind: "auto", orderId: order.orderId });
+  updateQueuePill();
+  processPrintQueue();
+}
+
+function removeFromPrintQueue(orderId) {
+  const idx = printQueue.findIndex((job) => job.orderId === orderId);
+  if (idx !== -1) {
+    printQueue.splice(idx, 1);
+    updateQueuePill();
+  }
+}
+
+function clearActivePrintWait() {
+  if (activePrintCleanup) {
+    window.removeEventListener("afterprint", activePrintCleanup);
+    activePrintCleanup = null;
+  }
+  if (releaseLockTimerId) {
+    clearTimeout(releaseLockTimerId);
+    releaseLockTimerId = null;
+  }
+}
+
+/**
+ * Executes print immediately & synchronously (critical for mobile tap user-activation
+ * AND immediate firing inside live Firestore snapshot callbacks even while minimized).
+ * NEVER wipes #printArea on a short timer — only clears on `afterprint` or next print job.
+ */
+function executePrintNow({
+  order,
+  kind,
+  overrideDate = null,
+  showComboSubItems = null,
+  settingsOverride = null
+}) {
+  const isTest = kind === "test";
+  if (!order) return;
+
+  if (!isTest && computeBillSummary(order).activeItems.length === 0) {
+    showToast(`No active items to print for #${formatOrderNumber(order.orderNumber)}`, "error");
+    return;
+  }
+
+  // Deduplicate any pending auto job if manually printing the same order
+  if (!isTest && order.orderId) {
+    const autoIdx = printQueue.findIndex((j) => j.kind === "auto" && j.orderId === order.orderId);
+    if (autoIdx !== -1) printQueue.splice(autoIdx, 1);
+  }
+
+  clearActivePrintWait();
+
   const effectiveSettings = settingsOverride || settings;
-  const receiptHtml = renderThermalReceiptHtml({
+  const effectiveSubItems =
+    showComboSubItems === null ? Boolean(effectiveSettings.showComboSubItems) : Boolean(showComboSubItems);
+
+  el.printArea.innerHTML = renderThermalReceiptHtml({
     order,
     settings: effectiveSettings,
-    overrideDate,
-    showComboSubItems:
-      showComboSubItems === null ? Boolean(effectiveSettings.showComboSubItems) : Boolean(showComboSubItems)
+    overrideDate: kind === "auto" ? null : overrideDate,
+    showComboSubItems: effectiveSubItems
   });
 
-  el.printArea.innerHTML = receiptHtml;
+  // Synchronous layout flush so printArea is painted immediately before window.print()
+  void el.printArea.offsetHeight;
 
+  isPrinting = true;
+  updateQueuePill();
+
+  // Persist printed state strictly BEFORE window.print() so errors never cause infinite loops
   if (!isTest) {
     markOrderPrinted(order);
     renderOrdersView();
   }
 
-  const token = ++activePrintJobToken;
-  isPrinting = true;
-  let cleaned = false;
+  const label = isTest ? "Test 3-Inch Print" : `#${formatOrderNumber(order.orderNumber)}`;
+  const hiddenNote = document.visibilityState === "hidden" ? " (window minimized)" : "";
+  if (kind === "auto") {
+    showToast(`Auto-printing ${label}...`, "success");
+    recordDiag("success", `Auto-printing ${label}${hiddenNote}`);
+  } else {
+    recordDiag("info", `Manual print triggered: ${label}`);
+  }
 
-  const releaseLock = (clearArea) => {
-    if (cleaned || token !== activePrintJobToken) return;
-    cleaned = true;
-    window.removeEventListener("afterprint", onAfterPrint);
-    clearTimeout(fallbackUnlockTimer);
-    isPrinting = false;
-    if (clearArea && token === activePrintJobToken) {
+  let released = false;
+  const releaseLock = (clearDom) => {
+    if (released) return;
+    released = true;
+    clearActivePrintWait();
+    if (clearDom) {
       el.printArea.innerHTML = "";
     }
+    setTimeout(() => {
+      isPrinting = false;
+      updateQueuePill();
+      processPrintQueue();
+    }, 250);
   };
 
-  const onAfterPrint = () => releaseLock(true);
-  // Generous unlock fallback without clearing #printArea (protects mobile users picking a printer)
-  const fallbackUnlockTimer = setTimeout(() => releaseLock(false), 15_000);
+  // Clear #printArea ONLY when browser finishes printing (`afterprint`), never on timeout
+  const onAfterPrint = () => {
+    releaseLock(true);
+  };
+  activePrintCleanup = onAfterPrint;
   window.addEventListener("afterprint", onAfterPrint, { once: true });
 
+  // Non-wiping lock-release fallback protects queue if a browser omits `afterprint`,
+  // without blanking out an open mobile print preview / PDF save sheet.
+  releaseLockTimerId = setTimeout(() => {
+    releaseLock(false);
+  }, 5000);
+
   try {
-    // Synchronous call directly inside user tap/click handler
     window.print();
   } catch (err) {
-    console.error("window.print error:", err);
+    recordDiag("error", `window.print() error on ${label}: ${err?.message || err}`);
+    showToast(`Print failed for ${label}`, "error");
     releaseLock(false);
-    showToast("Could not open print dialog on this browser", "error");
+  }
+}
+
+function processPrintQueue() {
+  if (isPrinting || printQueue.length === 0) return;
+
+  const job = printQueue.shift();
+  updateQueuePill();
+
+  if (job.kind === "auto") {
+    const orderToPrint = todayOrdersMap.get(job.orderId) || null;
+    if (
+      !orderToPrint ||
+      printedMap[orderToPrint.orderId] ||
+      computeBillSummary(orderToPrint).activeItems.length === 0
+    ) {
+      processPrintQueue();
+      return;
+    }
+    executePrintNow({
+      order: orderToPrint,
+      kind: "auto",
+      overrideDate: null,
+      showComboSubItems: Boolean(settings.showComboSubItems)
+    });
+    return;
+  }
+
+  executePrintNow({
+    order: job.orderSnapshot,
+    kind: job.kind,
+    overrideDate: job.overrideDate,
+    showComboSubItems: job.showComboSubItems,
+    settingsOverride: job.settingsOverride
+  });
+}
+
+function updateQueuePill() {
+  const pending = printQueue.length + (isPrinting ? 1 : 0);
+  if (pending > 0 && printQueue.length > 0) {
+    el.statQueueWrap.classList.remove("hidden");
+    el.statQueue.textContent = String(printQueue.length);
+  } else {
+    el.statQueueWrap.classList.add("hidden");
   }
 }
 
@@ -752,8 +882,8 @@ function syncDateButtonsUI() {
   const viewingPastDate = activeViewDateKey !== todayDateKey;
   el.autoPrintAwayBanner.classList.toggle("hidden", !(autoPrintEnabled && viewingPastDate));
   el.todayWatchHint.textContent = autoPrintEnabled
-    ? "Windows Print Agent • Auto-Print ON"
-    : "Windows Print Agent paused (Auto-Print OFF)";
+    ? `Auto-Print armed • Watching Today's live orders`
+    : "";
 }
 
 function getActiveOrdersMap() {
@@ -1016,6 +1146,7 @@ function openSettingsModal() {
   el.setShopAddress.value = settings.shopAddress ?? DEFAULT_SETTINGS.shopAddress;
   el.setFooterText.value = settings.footerText ?? "";
   el.setShowSubItems.checked = Boolean(settings.showComboSubItems);
+  renderDiagnostics();
   el.settingsModal.classList.remove("hidden");
   syncBodyModalLock();
   const bodyEl = el.settingsModal.querySelector(".modal-body");
@@ -1057,12 +1188,11 @@ async function handleSaveSettings(event) {
         shopAddress: nextSettings.shopAddress,
         footerText: nextSettings.footerText,
         showComboSubItems: nextSettings.showComboSubItems,
-        autoPrintEnabled: Boolean(autoPrintEnabled),
         updatedAt: serverTimestamp()
       },
       { merge: true }
     );
-    settings = { ...nextSettings, autoPrintEnabled: Boolean(autoPrintEnabled) };
+    settings = { ...nextSettings };
     applyBranding();
     renderOrdersView();
     closeSettingsModal();
@@ -1097,56 +1227,46 @@ function switchActiveDate(nextDateKey) {
   activeViewDateKey = nextDateKey;
   syncDateButtonsUI();
   subscribeHistoryOrders(nextDateKey);
-  subscribePrintLog(nextDateKey);
   renderOrdersView();
 }
 
 function bindEvents() {
-  // Shared remote Auto-Print toggle (writes ONLY `billing_web_settings/default.autoPrintEnabled`)
-  el.autoPrintToggle.addEventListener("change", async () => {
-    const previous = autoPrintEnabled;
-    const enabled = Boolean(el.autoPrintToggle.checked);
-    autoPrintEnabled = enabled;
-    applyAutoPrintToggleUI();
-    syncDateButtonsUI();
-
-    if (!db) {
-      autoPrintEnabled = previous;
-      applyAutoPrintToggleUI();
-      syncDateButtonsUI();
-      showToast("Firebase not connected", "error");
+  // Auto-Print toggle (per-device localStorage, locked OFF on mobile/tablet)
+  el.autoPrintToggle.addEventListener("change", () => {
+    if (isMobileDevice) {
+      autoPrintEnabled = false;
+      syncAutoPrintUI();
+      showToast("Auto-Print is disabled on mobile/tablet — tap Print manually", "error");
       return;
     }
 
-    autoPrintSaving = true;
-    el.autoPrintToggle.disabled = true;
-    try {
-      await setDoc(
-        doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID),
-        {
-          autoPrintEnabled: enabled,
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      );
-      settings.autoPrintEnabled = enabled;
-      showToast(
-        enabled
-          ? "Auto-Print ON — Windows Print Agent will print new orders"
-          : "Auto-Print OFF — Windows Print Agent paused",
-        enabled ? "success" : "info"
-      );
-    } catch (err) {
-      console.error("Failed to save Auto-Print setting:", err);
-      autoPrintEnabled = previous;
-      applyAutoPrintToggleUI();
-      syncDateButtonsUI();
-      showToast(`Could not update Auto-Print: ${err?.message || "Permission denied"}`, "error");
-    } finally {
-      autoPrintSaving = false;
-      el.autoPrintToggle.disabled = false;
+    const enabled = Boolean(el.autoPrintToggle.checked);
+    autoPrintEnabled = enabled;
+    saveAutoPrintPreference(enabled);
+    syncAutoPrintUI();
+
+    if (enabled) {
+      autoPrintArmedAtMs = Date.now();
+      // Ensure every existing order loaded so far is recorded as known (zero retroactive flood)
+      for (const id of todayOrdersMap.keys()) {
+        todayKnownIds.add(id);
+      }
+      recordDiag("info", "Auto-Print turned ON for this device.");
+      showToast("Auto-Print ON — only new orders placed from now will print", "success");
+    } else {
+      autoPrintArmedAtMs = 0;
+      recordDiag("info", "Auto-Print turned OFF for this device.");
+      showToast("Auto-Print turned OFF on this device");
     }
+    syncDateButtonsUI();
   });
+
+  if (el.btnClearDiagLog) {
+    el.btnClearDiagLog.addEventListener("click", () => {
+      diagLogs.length = 0;
+      renderDiagnostics();
+    });
+  }
 
   // Date Filters
   el.btnDateToday.addEventListener("click", () => switchActiveDate(todayDateKey));
@@ -1175,8 +1295,9 @@ function bindEvents() {
     if (!order) return;
 
     if (action === "print") {
-      printReceiptNow({
+      executePrintNow({
         order,
+        kind: "manual",
         overrideDate: null,
         showComboSubItems: Boolean(settings.showComboSubItems)
       });
@@ -1212,8 +1333,9 @@ function bindEvents() {
     );
     const showSubs = Boolean(el.custSubItemsToggle.checked);
     closeCustomizeModal();
-    printReceiptNow({
+    executePrintNow({
       order,
+      kind: "manual",
       overrideDate,
       showComboSubItems: showSubs
     });
@@ -1229,12 +1351,12 @@ function bindEvents() {
   el.settingsForm.addEventListener("submit", handleSaveSettings);
   el.btnTestPrint.addEventListener("click", () => {
     const draftSettings = readSettingsFormValues();
-    printReceiptNow({
+    executePrintNow({
       order: buildTestReceiptOrder(),
+      kind: "test",
       overrideDate: new Date(),
       showComboSubItems: draftSettings.showComboSubItems,
-      settingsOverride: draftSettings,
-      isTest: true
+      settingsOverride: draftSettings
     });
   });
 
