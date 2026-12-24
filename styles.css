@@ -489,7 +489,7 @@ textarea {
 /* ---------- Orders Grid ---------- */
 .orders-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
   gap: 14px;
   margin-top: 14px;
 }
@@ -568,16 +568,6 @@ textarea {
   border: 1px solid rgba(0, 230, 118, 0.4);
 }
 
-.badge-dining {
-  background: var(--blue-soft);
-  color: var(--blue);
-}
-
-.badge-parcel {
-  background: var(--saffron-soft);
-  color: var(--saffron);
-}
-
 .badge-printed {
   background: rgba(0, 200, 83, 0.16);
   color: #69f0ae;
@@ -623,6 +613,8 @@ textarea {
   color: var(--text-primary);
   line-height: 1.3;
   flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .preview-qty {
@@ -696,6 +688,11 @@ textarea {
   margin-top: auto;
 }
 
+.order-card-actions .btn {
+  padding: 9px 10px;
+  font-size: 13px;
+}
+
 /* ---------- Empty State ---------- */
 .empty-state {
   text-align: center;
@@ -725,6 +722,10 @@ textarea {
 }
 
 /* ---------- Modals ---------- */
+body.modal-open {
+  overflow: hidden;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -735,12 +736,15 @@ textarea {
   justify-content: center;
   padding: 16px;
   z-index: 1000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-panel {
   width: 100%;
-  max-width: 780px;
+  max-width: 820px;
   max-height: 92vh;
+  max-height: 92dvh;
   background: var(--surface-card);
   border: 1px solid var(--stroke-cyber);
   border-radius: var(--radius-lg);
@@ -751,14 +755,24 @@ textarea {
 }
 
 .modal-panel.modal-narrow {
-  max-width: 520px;
+  max-width: 540px;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  margin: 0;
 }
 
 .modal-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 15px 18px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--stroke-subtle);
   background: var(--surface-dark);
 }
@@ -788,20 +802,69 @@ textarea {
 }
 
 .modal-body {
-  padding: 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 18px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #46466d #121222;
+}
+
+.modal-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.modal-body::-webkit-scrollbar-track {
+  background: #121222;
+}
+
+.modal-body::-webkit-scrollbar-thumb {
+  background: #46466d;
+  border-radius: 999px;
+}
+
+.modal-body::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
 }
 
 .customize-grid {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(240px, 1fr) auto;
   gap: 20px;
   align-items: start;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .customize-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-height: 760px) {
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal-header {
+    padding: 11px 16px;
+  }
+
+  .modal-body {
+    padding: 12px 16px;
+  }
+
+  .modal-footer {
+    padding: 10px 16px;
+  }
+
+  .form-group {
+    margin-bottom: 10px;
+  }
+
+  textarea.form-control {
+    min-height: 60px;
   }
 }
 
@@ -878,6 +941,8 @@ textarea.form-control {
   display: flex;
   flex-direction: column;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .preview-stage-label {
@@ -895,9 +960,11 @@ textarea.form-control {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
   padding: 4px 0;
   overflow: hidden;
+  max-width: 100%;
 }
 
 .modal-footer {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -910,6 +977,7 @@ textarea.form-control {
 
 .modal-footer-right {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
@@ -1135,20 +1203,23 @@ textarea.form-control {
   .print-area {
     display: block !important;
     width: 80mm !important;
+    max-width: 100% !important;
     margin: 0 !important;
-    padding: 0 4mm !important;
+    padding: 0 !important;
     background: #ffffff !important;
+    box-sizing: border-box !important;
   }
 
   .thermal-receipt {
-    width: 72mm !important;
-    margin: 0 !important;
+    width: 100% !important;
+    max-width: 72mm !important;
+    margin: 0 auto !important;
     padding: 2mm 0 2mm !important;
-    page-break-inside: avoid;
-    break-inside: avoid;
   }
 
-  .rcpt-table tr {
+  .rcpt-table tr,
+  .rcpt-total-row,
+  .rcpt-footer {
     page-break-inside: avoid;
     break-inside: avoid;
   }

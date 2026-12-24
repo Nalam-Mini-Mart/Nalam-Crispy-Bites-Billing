@@ -197,16 +197,21 @@ function matchOrderSearch(order, rawQuery) {
 
   const orderNum = Number(order.orderNumber) || 0;
   const formatted = formatOrderNumber(orderNum).toLowerCase(); // e.g. ns-012
-  const compactQuery = q.replaceAll("#", "").replaceAll("order", "").replaceAll("ns", "").replaceAll("-", "").trim();
+  const compactQuery = q
+    .replaceAll("#", "")
+    .replaceAll("order", "")
+    .replaceAll("ns", "")
+    .replaceAll("-", "")
+    .replace(/\s+/g, "");
 
   if (/^\d+$/.test(compactQuery)) {
     const targetNum = parseInt(compactQuery, 10);
     const numStr = String(orderNum);
     const padded = numStr.padStart(3, "0");
     if (orderNum === targetNum) return { matched: true, exactRank: 0 };
-    // If user typed leading zeros like "012", prefer exact or padded substring
+    // Leading zeros (e.g. "012", "05") match padded prefix only, avoiding false hits like "105"
     if (compactQuery.startsWith("0")) {
-      return padded.includes(compactQuery)
+      return padded.startsWith(compactQuery)
         ? { matched: true, exactRank: 1 }
         : { matched: false, exactRank: 99 };
     }
@@ -238,6 +243,18 @@ function loadPrintedMap() {
 
 function savePrintedMap() {
   try {
+    const keys = Object.keys(printedMap);
+    if (keys.length > 3000) {
+      const cutoffMs = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      const pruned = {};
+      for (const k of keys) {
+        const entry = printedMap[k];
+        if (entry && (Number(entry.printedAt) || 0) >= cutoffMs) {
+          pruned[k] = entry;
+        }
+      }
+      printedMap = pruned;
+    }
     localStorage.setItem(PRINTED_STORAGE_KEY, JSON.stringify(printedMap));
   } catch {
     // Ignore quota errors on restricted browsing modes
@@ -293,6 +310,7 @@ function subscribeSettings() {
         settings = { ...DEFAULT_SETTINGS };
       }
       applyBranding();
+      renderOrdersView();
       if (!el.customizeModal.classList.contains("hidden")) {
         refreshCustomizePreview();
       }
@@ -454,6 +472,7 @@ function scheduleMidnightRollover() {
     }
     syncDateButtonsUI();
     subscribeTodayOrders();
+    renderOrdersView();
     scheduleMidnightRollover();
   }, delayMs);
 }
@@ -499,9 +518,15 @@ function enqueueManualPrint({
   settingsOverride = null,
   isTest = false
 }) {
+  const targetId = order?.orderId || "TEST_PRINT";
+  // If user manually clicks Print on an order waiting in the auto-print queue, drop the duplicate auto job
+  if (!isTest && targetId) {
+    const autoIdx = printQueue.findIndex((j) => j.kind === "auto" && j.orderId === targetId);
+    if (autoIdx !== -1) printQueue.splice(autoIdx, 1);
+  }
   printQueue.push({
     kind: isTest ? "test" : "manual",
-    orderId: order?.orderId || "TEST_PRINT",
+    orderId: targetId,
     orderSnapshot: order,
     overrideDate,
     settingsOverride,
@@ -521,7 +546,11 @@ function processPrintQueue() {
   let orderToPrint = null;
   if (job.kind === "auto") {
     orderToPrint = todayOrdersMap.get(job.orderId) || null;
-    if (!orderToPrint || printedMap[orderToPrint.orderId]) {
+    if (
+      !orderToPrint ||
+      printedMap[orderToPrint.orderId] ||
+      computeBillSummary(orderToPrint).activeItems.length === 0
+    ) {
       processPrintQueue();
       return;
     }
@@ -555,6 +584,7 @@ function processPrintQueue() {
     finished = true;
     window.removeEventListener("afterprint", finishJob);
     clearTimeout(fallbackTimer);
+    el.printArea.innerHTML = "";
     setTimeout(() => {
       isPrinting = false;
       updateQueuePill();
@@ -563,7 +593,7 @@ function processPrintQueue() {
   };
 
   window.addEventListener("afterprint", finishJob, { once: true });
-  const fallbackTimer = setTimeout(finishJob, 2000);
+  const fallbackTimer = setTimeout(finishJob, 4000);
 
   // Brief micro-frame lets DOM paint #printArea cleanly before Chromium snapshots it
   requestAnimationFrame(() => {
@@ -728,11 +758,6 @@ function buildOrderCardHtml(order) {
       ? `<span class="badge badge-completed">&#10003; Completed</span>`
       : `<span class="badge badge-live">&#9679; Live</span>`
   );
-  if (summary.orderType === "PARCEL") {
-    badges.push(`<span class="badge badge-parcel">Parcel</span>`);
-  } else if (summary.orderType === "DINING") {
-    badges.push(`<span class="badge badge-dining">Dining</span>`);
-  }
   if (printState.printed) {
     badges.push(`<span class="badge badge-printed">&#10003; Printed</span>`);
   }
@@ -771,13 +796,17 @@ function buildOrderCardHtml(order) {
 
   const pkgHtml =
     summary.packagingFee > 0
-      ? `<div class="preview-pkg"><span>Packaging / Parcel Fee</span><span>${formatMoney(summary.packagingFee)}</span></div>`
+      ? `<div class="preview-pkg"><span>Packaging Fee</span><span>${formatMoney(summary.packagingFee)}</span></div>`
       : "";
 
   const canceledHtml =
     summary.canceledItems.length > 0
       ? `<div class="preview-canceled">Excluded canceled: ${summary.canceledItems
-          .map((c) => escapeHtml(`${c.name} ×${c.quantity || 1}`))
+          .map((c) => {
+            const cOpt = String(c.flavor || "").trim();
+            const cName = cOpt ? `${c.name} (${cOpt})` : c.name;
+            return escapeHtml(`${cName} ×${c.quantity || 1}`);
+          })
           .join(", ")}</div>`
       : "";
 
@@ -800,6 +829,7 @@ function buildOrderCardHtml(order) {
       ? "&#128424; Reprint"
       : "&#128424; Print";
 
+  const hasNoBillable = summary.activeItems.length === 0;
   return `
     <article class="${cardClasses.join(" ")}" data-order-id="${escapeHtml(order.orderId)}">
       <div class="order-card-head">
@@ -825,7 +855,7 @@ function buildOrderCardHtml(order) {
       ${mismatchHtml}
 
       <div class="order-card-actions">
-        <button type="button" class="btn ${printBtnClass}" data-action="print" data-order-id="${escapeHtml(order.orderId)}">
+        <button type="button" class="btn ${printBtnClass}" data-action="print" data-order-id="${escapeHtml(order.orderId)}" ${hasNoBillable ? "disabled" : ""}>
           ${printBtnText}
         </button>
         <button type="button" class="btn btn-secondary" data-action="customize" data-order-id="${escapeHtml(order.orderId)}">
@@ -839,6 +869,13 @@ function buildOrderCardHtml(order) {
 /* ==========================================================================
    Customize Bill Modal
    ========================================================================== */
+function syncBodyModalLock() {
+  const anyOpen =
+    !el.customizeModal.classList.contains("hidden") ||
+    !el.settingsModal.classList.contains("hidden");
+  document.body.classList.toggle("modal-open", anyOpen);
+}
+
 function openCustomizeModal(orderId) {
   const order = getActiveOrdersMap().get(orderId);
   if (!order) return;
@@ -853,18 +890,25 @@ function openCustomizeModal(orderId) {
 
   refreshCustomizePreview();
   el.customizeModal.classList.remove("hidden");
+  syncBodyModalLock();
+  const bodyEl = el.customizeModal.querySelector(".modal-body");
+  if (bodyEl) bodyEl.scrollTop = 0;
 }
 
 function closeCustomizeModal() {
   customizingOrderId = null;
   customizingOriginalDate = null;
   el.customizeModal.classList.add("hidden");
+  syncBodyModalLock();
 }
 
 function refreshCustomizePreview() {
   if (!customizingOrderId) return;
   const order = getActiveOrdersMap().get(customizingOrderId);
   if (!order) return;
+
+  const summary = computeBillSummary(order);
+  el.btnPrintCustomized.disabled = summary.activeItems.length === 0;
 
   const overrideDate = combineDateAndTimeInputs(
     el.custDateInput.value,
@@ -889,10 +933,14 @@ function openSettingsModal() {
   el.setFooterText.value = settings.footerText ?? "";
   el.setShowSubItems.checked = Boolean(settings.showComboSubItems);
   el.settingsModal.classList.remove("hidden");
+  syncBodyModalLock();
+  const bodyEl = el.settingsModal.querySelector(".modal-body");
+  if (bodyEl) bodyEl.scrollTop = 0;
 }
 
 function closeSettingsModal() {
   el.settingsModal.classList.add("hidden");
+  syncBodyModalLock();
 }
 
 function readSettingsFormValues() {

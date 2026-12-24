@@ -170,7 +170,6 @@ export function computeOrderPrintFingerprint(order) {
   });
 
   return JSON.stringify({
-    t: summary.orderType,
     pkg: formatMoney(summary.packagingFee),
     tot: formatMoney(summary.grandTotal),
     items: normalizedItems
@@ -203,9 +202,6 @@ export function renderThermalReceiptHtml({
 
   const orderNoLabel = formatOrderNumber(order?.orderNumber);
   const summary = computeBillSummary(order);
-  const typeTag = summary.orderType === "PARCEL"
-    ? "PARCEL"
-    : (summary.orderType === "DINING" ? "DINING" : "");
 
   let rowsHtml = "";
   summary.activeItems.forEach((item, index) => {
@@ -248,7 +244,7 @@ export function renderThermalReceiptHtml({
     rowsHtml += `
       <tr class="rcpt-pkg-row">
         <td class="rcpt-col-sno"></td>
-        <td class="rcpt-col-prod" colspan="3">Packaging / Parcel Fee</td>
+        <td class="rcpt-col-prod" colspan="3">Packaging Fee</td>
         <td class="rcpt-col-val">${formatMoney(summary.packagingFee)}</td>
       </tr>
     `;
@@ -269,7 +265,6 @@ export function renderThermalReceiptHtml({
       <hr class="rcpt-divider" />
       <div class="rcpt-meta-row">
         <span>No : ${escapeHtml(orderNoLabel)}</span>
-        ${typeTag ? `<span>${escapeHtml(typeTag)}</span>` : `<span></span>`}
       </div>
       <div class="rcpt-meta-row">
         <span>Date : ${escapeHtml(formatReceiptDate(printDate))}</span>
