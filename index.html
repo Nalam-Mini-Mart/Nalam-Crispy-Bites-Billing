@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nalam Crispy Bites — Billing</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div id="brandMark" class="brand-mark" aria-hidden="true">NC</div>
+        <div class="brand-text">
+          <h1 id="headerShopName" class="brand-title">Nalam Crispy Bites</h1>
+          <div class="brand-subtitle">
+            <span id="connDot" class="conn-dot"></span>
+            <span id="connLabel">Connecting to Firebase...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label id="autoPrintPill" class="autoprint-pill" title="Automatically prints genuinely new orders placed after turning this ON">
+          <span class="switch">
+            <input id="autoPrintToggle" type="checkbox" />
+            <span class="switch-slider"></span>
+          </span>
+          <span id="autoPrintLabel" class="autoprint-label">Auto-Print: OFF</span>
+        </label>
+
+        <button id="btnOpenSettings" type="button" class="btn btn-secondary">
+          &#9881; Settings
+        </button>
+      </div>
+    </header>
+
+    <!-- Date Filter & Search Toolbar -->
+    <section class="toolbar" aria-label="Order filters">
+      <div class="date-filters">
+        <button id="btnDateToday" type="button" class="chip-btn active">Today</button>
+        <button id="btnDateYesterday" type="button" class="chip-btn">Yesterday</button>
+        <input
+          id="customDateInput"
+          type="date"
+          class="date-input"
+          aria-label="Choose custom date"
+          title="Select any past date to view and reprint bills"
+        />
+      </div>
+
+      <div class="search-wrap">
+        <input
+          id="orderSearchInput"
+          type="search"
+          class="search-input"
+          placeholder="Search Order # (e.g. 12, 012, NS-012)"
+          autocomplete="off"
+        />
+        <button
+          id="btnClearSearch"
+          type="button"
+          class="search-clear hidden"
+          aria-label="Clear search"
+          title="Clear search"
+        >&times;</button>
+      </div>
+    </section>
+
+    <!-- Summary Strip -->
+    <div class="summary-bar">
+      <div class="summary-badges">
+        <span class="stat-pill">Viewing: <strong id="statViewingDate">Today</strong></span>
+        <span class="stat-pill">Orders: <strong id="statTotal">0</strong></span>
+        <span class="stat-pill live">Live: <strong id="statLive">0</strong></span>
+        <span class="stat-pill completed">Completed: <strong id="statCompleted">0</strong></span>
+        <span id="statEditedWrap" class="stat-pill notice hidden">
+          Edited After Print: <strong id="statEdited">0</strong>
+        </span>
+        <span id="statQueueWrap" class="stat-pill queue hidden">
+          Print Queue: <strong id="statQueue">0</strong>
+        </span>
+      </div>
+      <div id="todayWatchHint" class="form-hint" style="margin:0;"></div>
+    </div>
+
+    <!-- Error / Notice Banners -->
+    <div id="firebaseErrorBanner" class="banner-warning hidden"></div>
+    <div id="autoPrintAwayBanner" class="banner-info hidden">
+      Auto-Print is ON and continues watching Today's live orders in the background while you view another date.
+    </div>
+
+    <!-- Orders Grid -->
+    <main id="ordersGrid" class="orders-grid" aria-live="polite"></main>
+
+    <!-- Empty State -->
+    <div id="emptyState" class="empty-state hidden">
+      <div class="empty-icon">&#129534;</div>
+      <p id="emptyTitle" class="empty-title">No orders found</p>
+      <p id="emptyDesc" class="empty-desc">New orders placed in the KDS app will appear here instantly.</p>
+    </div>
+  </div>
+
+  <!-- Customize Bill Modal -->
+  <div id="customizeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="customizeTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="customizeTitle" class="modal-title">Customize Bill</h2>
+        <button id="btnCloseCustomize" type="button" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="customize-grid">
+          <div>
+            <div class="form-group">
+              <label for="custDateInput" class="form-label">Receipt Date (this printout only)</label>
+              <input id="custDateInput" type="date" class="form-control" />
+            </div>
+
+            <div class="form-group">
+              <label for="custTimeInput" class="form-label">Receipt Time (this printout only)</label>
+              <input id="custTimeInput" type="time" class="form-control" />
+              <div class="form-hint">
+                Pre-filled with the original Admin order creation time. Changing it only affects this printed copy and never modifies KDS Firestore data.
+              </div>
+            </div>
+
+            <div class="form-group">
+              <button id="btnResetOriginalTime" type="button" class="btn btn-secondary" style="width:100%;">
+                Reset to Original Order Date &amp; Time
+              </button>
+            </div>
+
+            <div class="form-group">
+              <label class="toggle-row" for="custSubItemsToggle">
+                <div>
+                  <div class="toggle-row-title">Show Combo Sub-Items</div>
+                  <div class="toggle-row-desc">Print indented combo items below the parent combo (this printout only).</div>
+                </div>
+                <span class="switch">
+                  <input id="custSubItemsToggle" type="checkbox" />
+                  <span class="switch-slider"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="preview-stage">
+            <div class="preview-stage-label">Live 80mm Receipt Preview</div>
+            <div class="paper-frame">
+              <div id="customizePreview"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span class="form-hint" style="margin:0;">Read-only preview &bull; Original Firestore order untouched</span>
+        <div class="modal-footer-right">
+          <button id="btnCancelCustomize" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="btnPrintCustomized" type="button" class="btn btn-primary">&#128424; Print Bill</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-panel modal-narrow">
+      <div class="modal-header">
+        <h2 id="settingsTitle" class="modal-title">Shop Receipt Settings</h2>
+        <button id="btnCloseSettings" type="button" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <form id="settingsForm">
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="setShopName" class="form-label">Shop Name</label>
+            <input id="setShopName" type="text" class="form-control" maxlength="80" required />
+          </div>
+
+          <div class="form-group">
+            <label for="setShopAddress" class="form-label">Shop Address (multi-line allowed)</label>
+            <textarea id="setShopAddress" class="form-control" rows="3" maxlength="300"></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="setFooterText" class="form-label">Optional Footer Text</label>
+            <textarea
+              id="setFooterText"
+              class="form-control"
+              rows="2"
+              maxlength="200"
+              placeholder="e.g. Thank you! Visit again (leave blank to hide)"
+            ></textarea>
+          </div>
+
+          <div class="form-group">
+            <label class="toggle-row" for="setShowSubItems">
+              <div>
+                <div class="toggle-row-title">Show Combo Sub-Items by Default</div>
+                <div class="toggle-row-desc">OFF prints combos as one clean line. ON indents sub-items below the combo.</div>
+              </div>
+              <span class="switch">
+                <input id="setShowSubItems" type="checkbox" />
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="form-hint">
+            Saved exclusively in the isolated Firebase document <code>billing_web_settings/default</code> so updates sync across all billing laptops without touching KDS data.
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btnTestPrint" type="button" class="btn btn-secondary">&#128424; Test 3-Inch Print</button>
+          <div class="modal-footer-right">
+            <button id="btnCancelSettings" type="button" class="btn btn-secondary">Cancel</button>
+            <button id="btnSaveSettings" type="submit" class="btn btn-mint">Save Settings</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Dedicated 80mm Print Area (visible ONLY during @media print) -->
+  <div id="printArea" class="print-area"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
