@@ -134,11 +134,48 @@ textarea {
 
 .brand-subtitle {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 12px;
   color: var(--text-secondary);
   margin-top: 2px;
+}
+
+.meta-sep {
+  color: var(--text-muted);
+}
+
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--surface-elevated);
+  border: 1px solid var(--stroke-cyber);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.agent-pill.online {
+  background: var(--mint-soft);
+  border-color: rgba(0, 230, 118, 0.45);
+  color: var(--mint-bright);
+}
+
+.agent-pill.warn {
+  background: var(--amber-soft);
+  border-color: rgba(255, 179, 0, 0.5);
+  color: var(--amber);
+}
+
+.agent-pill.offline {
+  background: rgba(110, 110, 136, 0.14);
+  border-color: var(--stroke-cyber);
+  color: var(--text-muted);
 }
 
 .conn-dot {

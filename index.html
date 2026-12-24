@@ -18,12 +18,14 @@
           <div class="brand-subtitle">
             <span id="connDot" class="conn-dot"></span>
             <span id="connLabel">Connecting to Firebase...</span>
+            <span class="meta-sep" aria-hidden="true">&bull;</span>
+            <span id="agentStatusPill" class="agent-pill" title="Status of the local Windows Print Agent">Agent: Checking...</span>
           </div>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <label id="autoPrintPill" class="autoprint-pill active" title="Automatically prints genuinely new orders placed after initial sync completes">
+        <label id="autoPrintPill" class="autoprint-pill active" title="Controls the local Windows Print Agent remotely (keeps auto-printing even when Chrome is closed)">
           <span class="switch">
             <input id="autoPrintToggle" type="checkbox" checked />
             <span class="switch-slider"></span>
@@ -79,9 +81,6 @@
         <span id="statEditedWrap" class="stat-pill notice hidden">
           Edited After Print: <strong id="statEdited">0</strong>
         </span>
-        <span id="statQueueWrap" class="stat-pill queue hidden">
-          Print Queue: <strong id="statQueue">0</strong>
-        </span>
       </div>
       <div id="todayWatchHint" class="form-hint" style="margin:0;"></div>
     </div>
@@ -89,7 +88,7 @@
     <!-- Error / Notice Banners -->
     <div id="firebaseErrorBanner" class="banner-warning hidden"></div>
     <div id="autoPrintAwayBanner" class="banner-info hidden">
-      Auto-Print is ON and continues watching Today's live orders in the background while you view another date.
+      Auto-Print is ON &mdash; your Windows Print Agent continues watching Today's live orders even while you view another date.
     </div>
 
     <!-- Orders Grid -->
