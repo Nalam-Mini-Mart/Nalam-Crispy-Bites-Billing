@@ -27,6 +27,25 @@ export function formatOrderNumber(orderNumber) {
 }
 
 /**
+ * Canonical 5-channel resolution matching E:\KDS OrderChannel.fromRaw().
+ * Legacy blank `orderType` safely resolves to PARCEL (if packagingCharge > 0) or DINING.
+ */
+export function resolveOrderChannel(order) {
+  const raw = String(order?.orderType || "").trim().toUpperCase();
+  const pkg = Number(order?.packagingCharge) || 0;
+  if (raw === "DINING") return "DINING";
+  if (raw === "PARCEL") return "PARCEL";
+  if (raw === "NORMAL_DELIVERY" || raw === "DELIVERY") return "NORMAL_DELIVERY";
+  if (raw === "ZOMATO") return "ZOMATO";
+  if (raw === "SWIGGY") return "SWIGGY";
+  return pkg > 0 ? "PARCEL" : "DINING";
+}
+
+export function sanitizePlatformOrderId(raw) {
+  return String(raw ?? "").replace(/\D/g, "").slice(0, 4);
+}
+
+/**
  * Safely converts a Firestore Timestamp, Date, number, or serialized {seconds} object to Date.
  */
 export function toDateSafe(value) {
@@ -98,7 +117,9 @@ export function combineDateAndTimeInputs(dateStr, timeStr, fallbackDate) {
  * Exact billing math matching E:\KDS:
  * - Excludes items with status === "canceled"
  * - Uses saved packagingCharge (falls back to 5.0 if missing on PARCEL order)
- * - Total = active items subtotal + packagingCharge (zero double counting of combo sub-items)
+ * - Uses saved deliveryCharge (defaults to 0.0 on legacy orders missing the field)
+ * - Total = active items subtotal + packagingCharge + deliveryCharge
+ *   (zero double counting of combo sub-items)
  */
 export function computeBillSummary(order) {
   const rawItems = Array.isArray(order?.items) ? order.items : [];
@@ -122,13 +143,18 @@ export function computeBillSummary(order) {
   }
 
   const orderType = String(order?.orderType || "").toUpperCase();
+  const channel = resolveOrderChannel(order);
   const hasExplicitPkg = order?.packagingCharge !== undefined && order?.packagingCharge !== null;
   const parsedPkg = hasExplicitPkg ? Number(order.packagingCharge) : NaN;
   const packagingFee = Number.isFinite(parsedPkg)
     ? Math.max(0, parsedPkg)
     : (orderType === "PARCEL" ? 5 : 0);
 
-  const grandTotal = itemsSubtotal + packagingFee;
+  const hasExplicitDel = order?.deliveryCharge !== undefined && order?.deliveryCharge !== null;
+  const parsedDel = hasExplicitDel ? Number(order.deliveryCharge) : NaN;
+  const deliveryFee = Number.isFinite(parsedDel) ? Math.max(0, parsedDel) : 0;
+
+  const grandTotal = itemsSubtotal + packagingFee + deliveryFee;
   const storedTotal = Number(order?.totalAmount);
   const hasTotalMismatch =
     Number.isFinite(storedTotal) && Math.abs(grandTotal - storedTotal) > 0.01;
@@ -138,17 +164,19 @@ export function computeBillSummary(order) {
     canceledItems,
     itemsSubtotal,
     packagingFee,
+    deliveryFee,
     grandTotal,
     storedTotal: Number.isFinite(storedTotal) ? storedTotal : grandTotal,
     hasTotalMismatch,
-    orderType
+    orderType,
+    channel
   };
 }
 
 /**
  * Computes a deterministic fingerprint of ONLY the printable bill content.
  * Used to detect "Edited Since Print" without false positives from Cook checkboxes,
- * order status transitions (LIVE -> COMPLETED), or internal order notes.
+ * order status transitions (LIVE -> COMPLETED), platformOrderId edits, or internal order notes.
  */
 export function computeOrderPrintFingerprint(order) {
   const summary = computeBillSummary(order);
@@ -171,6 +199,7 @@ export function computeOrderPrintFingerprint(order) {
 
   return JSON.stringify({
     pkg: formatMoney(summary.packagingFee),
+    del: formatMoney(summary.deliveryFee),
     tot: formatMoney(summary.grandTotal),
     items: normalizedItems
   });
@@ -246,6 +275,16 @@ export function renderThermalReceiptHtml({
         <td class="rcpt-col-sno"></td>
         <td class="rcpt-col-prod" colspan="3">Packaging Fee</td>
         <td class="rcpt-col-val">${formatMoney(summary.packagingFee)}</td>
+      </tr>
+    `;
+  }
+
+  if (summary.deliveryFee > 0) {
+    rowsHtml += `
+      <tr class="rcpt-pkg-row">
+        <td class="rcpt-col-sno"></td>
+        <td class="rcpt-col-prod" colspan="3">Delivery Charge</td>
+        <td class="rcpt-col-val">${formatMoney(summary.deliveryFee)}</td>
       </tr>
     `;
   }

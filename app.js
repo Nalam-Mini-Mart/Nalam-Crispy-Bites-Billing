@@ -18,12 +18,14 @@ import {
   SETTINGS_COLLECTION,
   SETTINGS_DOC_ID,
   DEFAULT_SETTINGS
-} from "./firebase-config.js";
+} from "./firebase-config.js?v=2";
 
 import {
   escapeHtml,
   formatMoney,
   formatOrderNumber,
+  resolveOrderChannel,
+  sanitizePlatformOrderId,
   toDateSafe,
   formatReceiptDate,
   formatReceiptTime,
@@ -34,7 +36,7 @@ import {
   computeOrderPrintFingerprint,
   renderThermalReceiptHtml,
   buildTestReceiptOrder
-} from "./receipt.js";
+} from "./receipt.js?v=2";
 
 /* ==========================================================================
    Local Storage Keys (browser-local Printed markers & per-device Auto-Print)
@@ -117,6 +119,7 @@ let autoPrintArmedAtMs = autoPrintEnabled ? Date.now() : 0;
 const CLOCK_SKEW_TOLERANCE_MS = 10 * 60 * 1000;
 const MAX_AUTO_PRINT_AGE_MS = 10 * 60 * 1000;
 const printQueue = [];
+const autoPrintSkippedPlatformIds = new Set();
 let isPrinting = false;
 let releaseLockTimerId = null;
 let activePrintCleanup = null;
@@ -312,6 +315,14 @@ function matchOrderSearch(order, rawQuery) {
   const q = String(rawQuery || "").trim().toLowerCase();
   if (!q) return { matched: true, exactRank: 0 };
 
+  // Check 4-digit Zomato/Swiggy Platform Order ID first (before stripping prefixes)
+  const platformId = sanitizePlatformOrderId(order?.platformOrderId);
+  const rawStripped = q.replace(/^#/, "").trim();
+  if (platformId && /^\d+$/.test(rawStripped)) {
+    if (platformId === rawStripped) return { matched: true, exactRank: 0 };
+    if (platformId.includes(rawStripped)) return { matched: true, exactRank: 1 };
+  }
+
   const orderNum = Number(order.orderNumber) || 0;
   const formattedNcb = formatOrderNumber(orderNum).toLowerCase(); // e.g. ncb-003
   const formattedNs = `ns-${String(Math.trunc(orderNum > 0 ? orderNum : 0)).padStart(3, "0")}`; // legacy KDS prefix
@@ -455,6 +466,7 @@ function subscribeTodayOrders() {
 
   todayOrdersMap.clear();
   todayKnownIds.clear();
+  autoPrintSkippedPlatformIds.clear();
   todayInitialLoaded = false;
 
   const { start, end } = getDayBoundsFromKey(todayDateKey);
@@ -480,12 +492,20 @@ function subscribeTodayOrders() {
         const id = change.doc.id;
         if (change.type === "removed") {
           todayOrdersMap.delete(id);
+          autoPrintSkippedPlatformIds.delete(id);
           removeFromPrintQueue(id);
           continue;
         }
 
         const order = normalizeOrderDoc(change.doc);
         todayOrdersMap.set(order.orderId, order);
+
+        // If an order was switched out of Zomato/Swiggy into a counter channel, clear its skip marker
+        const ordChannel = resolveOrderChannel(order);
+        if (ordChannel !== "ZOMATO" && ordChannel !== "SWIGGY") {
+          autoPrintSkippedPlatformIds.delete(id);
+          autoPrintSkippedPlatformIds.delete(order.orderId);
+        }
 
         if (wasInitialLoad) {
           // Silently seed all already-existing orders — NEVER auto-print on initial load
@@ -629,6 +649,20 @@ function maybeQueueAutoPrint(order) {
     recordDiag("skip", `Skipped order: missing orderId.`);
     return;
   }
+
+  // Zomato/Swiggy orders never auto-print on thermal counter paper (log + neutral toast once per order)
+  const channel = resolveOrderChannel(order);
+  if (channel === "ZOMATO" || channel === "SWIGGY") {
+    if (!autoPrintSkippedPlatformIds.has(order.orderId)) {
+      autoPrintSkippedPlatformIds.add(order.orderId);
+      const platformLabel = channel === "ZOMATO" ? "Zomato" : "Swiggy";
+      recordDiag("info", `Auto-print skipped for ${orderLabel} (${platformLabel})`);
+      showToast(`Auto-print skipped for ${orderLabel} (${platformLabel})`, "info");
+    }
+    return;
+  }
+  autoPrintSkippedPlatformIds.delete(order.orderId);
+
   if (printedMap[order.orderId]) {
     recordDiag("skip", `Skipped ${orderLabel}: already marked Printed.`);
     return;
@@ -954,6 +988,21 @@ function renderOrdersView() {
   el.ordersGrid.innerHTML = filtered.map(({ order }) => buildOrderCardHtml(order)).join("");
 }
 
+function getChannelBadgeMeta(channel) {
+  switch (channel) {
+    case "PARCEL":
+      return { label: "Parcel", cls: "badge-ch-parcel" };
+    case "NORMAL_DELIVERY":
+      return { label: "Delivery", cls: "badge-ch-delivery" };
+    case "ZOMATO":
+      return { label: "Zomato", cls: "badge-ch-zomato" };
+    case "SWIGGY":
+      return { label: "Swiggy", cls: "badge-ch-swiggy" };
+    default:
+      return { label: "Dining", cls: "badge-ch-dining" };
+  }
+}
+
 function buildOrderCardHtml(order) {
   const created = toDateSafe(order.createdAt);
   const dateStr = created ? formatReceiptDate(created) : "--/--/----";
@@ -966,7 +1015,14 @@ function buildOrderCardHtml(order) {
   cardClasses.push(isCompleted ? "status-completed" : "status-live");
   if (printState.editedAfterPrint) cardClasses.push("edited-after-print");
 
+  // Screen-only channel & 4-digit platform ID badges (never printed on 80mm thermal paper)
+  const channelMeta = getChannelBadgeMeta(summary.channel);
+  const cleanPlatformId = sanitizePlatformOrderId(order?.platformOrderId);
   const badges = [];
+  badges.push(`<span class="badge ${channelMeta.cls}">${escapeHtml(channelMeta.label)}</span>`);
+  if ((summary.channel === "ZOMATO" || summary.channel === "SWIGGY") && cleanPlatformId) {
+    badges.push(`<span class="badge badge-platform-id">#${escapeHtml(cleanPlatformId)}</span>`);
+  }
   badges.push(
     isCompleted
       ? `<span class="badge badge-completed">&#10003; Completed</span>`
@@ -1011,6 +1067,11 @@ function buildOrderCardHtml(order) {
   const pkgHtml =
     summary.packagingFee > 0
       ? `<div class="preview-pkg"><span>Packaging Fee</span><span>${formatMoney(summary.packagingFee)}</span></div>`
+      : "";
+
+  const delHtml =
+    summary.deliveryFee > 0
+      ? `<div class="preview-del"><span>Delivery Charge</span><span>${formatMoney(summary.deliveryFee)}</span></div>`
       : "";
 
   const canceledHtml =
@@ -1059,6 +1120,7 @@ function buildOrderCardHtml(order) {
       <div class="order-items-preview">
         ${itemsHtml || `<div class="preview-name" style="color:var(--text-muted);">No billable active items</div>`}
         ${pkgHtml}
+        ${delHtml}
         ${canceledHtml}
       </div>
 
@@ -1212,7 +1274,9 @@ async function handleSaveSettings(event) {
 function showToast(message, type = "info") {
   clearTimeout(toastTimerId);
   el.toast.textContent = message;
-  el.toast.className = `toast ${type === "success" ? "success" : type === "error" ? "error" : ""}`;
+  const variant =
+    type === "success" ? "success" : type === "error" ? "error" : type === "info" ? "info" : "";
+  el.toast.className = `toast ${variant}`.trim();
   el.toast.classList.remove("hidden");
   toastTimerId = setTimeout(() => {
     el.toast.classList.add("hidden");

@@ -588,6 +588,43 @@ textarea {
   border: 1px solid rgba(255, 23, 68, 0.65);
 }
 
+.badge-ch-dining {
+  background: rgba(0, 176, 255, 0.16);
+  color: #00B0FF;
+  border: 1px solid rgba(0, 176, 255, 0.5);
+}
+
+.badge-ch-parcel {
+  background: rgba(255, 145, 0, 0.16);
+  color: #FF9100;
+  border: 1px solid rgba(255, 145, 0, 0.5);
+}
+
+.badge-ch-delivery {
+  background: rgba(0, 230, 118, 0.16);
+  color: #00E676;
+  border: 1px solid rgba(0, 230, 118, 0.5);
+}
+
+.badge-ch-zomato {
+  background: rgba(226, 55, 68, 0.2);
+  color: #ff6b76;
+  border: 1px solid rgba(226, 55, 68, 0.6);
+}
+
+.badge-ch-swiggy {
+  background: rgba(252, 128, 25, 0.2);
+  color: #ff9f4d;
+  border: 1px solid rgba(252, 128, 25, 0.6);
+}
+
+.badge-platform-id {
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
 .edited-callout {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
@@ -662,6 +699,14 @@ textarea {
   font-size: 12px;
   padding-top: 4px;
   border-top: 1px dashed var(--stroke-cyber);
+}
+
+.preview-del {
+  display: flex;
+  justify-content: space-between;
+  color: var(--mint-bright);
+  font-size: 12px;
+  padding-top: 3px;
 }
 
 .order-total-row {
@@ -1017,6 +1062,11 @@ textarea.form-control {
 .toast.error {
   border-color: var(--crimson);
   color: #ff8a9e;
+}
+
+.toast.info {
+  border-color: #5b78a8;
+  color: #d8e8ff;
 }
 
 /* ---------- Diagnostics Panel (inside Settings) ---------- */
