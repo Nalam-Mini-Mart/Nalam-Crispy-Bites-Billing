@@ -1378,6 +1378,23 @@ textarea.form-control {
   padding: 0;
 }
 
+.rcpt-scan-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1.5mm;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.rcpt-qr-arrow {
+  flex: 0 0 19mm;
+  width: 19mm;
+  height: 6mm;
+  display: block;
+}
+
 .rcpt-upi-caption {
   font-size: 9.5px;
   font-weight: 800;
@@ -1385,6 +1402,7 @@ textarea.form-control {
   margin: 0;
   line-height: 1.12;
   letter-spacing: 0.1px;
+  white-space: nowrap;
 }
 
 .rcpt-upi-id {

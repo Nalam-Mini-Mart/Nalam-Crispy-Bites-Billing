@@ -9,8 +9,8 @@
 import {
   DEFAULT_UPI_CONFIG,
   isValidUpiId
-} from "./firebase-config.js?v=5";
-import { renderQrSvg } from "./qr-offline.js?v=5";
+} from "./firebase-config.js?v=6";
+import { renderQrSvg } from "./qr-offline.js?v=6";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -469,13 +469,21 @@ export function renderThermalReceiptHtml({
       footerText && !isShortSingleLineFooter
         ? `<hr class="rcpt-divider" /><div class="rcpt-footer">${escapeHtml(footerText)}</div>`
         : "";
+    // Pure #000000 inline arched ribbon swoosh pointing from "Scan & Pay via UPI" to the 22mm QR (203 DPI safe)
+    const qrArrowSvg =
+      `<svg class="rcpt-qr-arrow" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 76 24" aria-hidden="true">` +
+      `<path d="M73.0,12.2 C56.0,1.5 32.0,1.8 15.0,10.6 Q17.5,6.2 18.2,4.4 L1.8,15.6 L20.4,21.8 Q17.6,17.8 15.8,15.2 C33.5,6.6 55.5,6.5 71.5,14.3 Q74.2,14.4 73.0,12.2 Z" fill="#000000"/>` +
+      `</svg>`;
     bottomSectionHtml = `
       <div class="rcpt-side-bottom">
         <div class="rcpt-side-qr">${qrSvg}</div>
         <div class="rcpt-side-right">
           <div class="rcpt-total-row rcpt-total-side">Total : ${formatMoney(summary.grandTotal)}</div>
           <div class="rcpt-side-upi">
-            <div class="rcpt-upi-caption">Scan &amp; Pay via UPI</div>
+            <div class="rcpt-scan-row">
+              ${qrArrowSvg}
+              <div class="rcpt-upi-caption">Scan &amp; Pay via UPI</div>
+            </div>
             <div class="rcpt-upi-id">UPI: ${escapeHtml(activeUpiId)}</div>
           </div>
           ${inlineFooterHtml}
