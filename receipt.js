@@ -6,6 +6,12 @@
  *   3. Test 3-Inch Print in Settings
  */
 
+import {
+  DEFAULT_UPI_CONFIG,
+  isValidUpiId
+} from "./firebase-config.js?v=3";
+import { renderQrSvg } from "./qr-offline.js?v=3";
+
 export function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -83,6 +89,88 @@ export function formatReceiptTime(date) {
   return `${String(hours).padStart(2, "0")}:${minutes} ${period}`;
 }
 
+/**
+ * Formats a Date strictly in IST (`Asia/Kolkata`) matching Android `IstDateUtils`.
+ * Example: "27 Dec 2026, 12:15 PM IST"
+ */
+export function formatIstTimestampDisplay(date = new Date()) {
+  const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true
+    }).formatToParts(d);
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    const day = map.day || "01";
+    const mon = map.month || "Jan";
+    const year = map.year || "2026";
+    const hour = map.hour || "12";
+    const min = map.minute || "00";
+    const dp = String(map.dayPeriod || "AM").toUpperCase();
+    return `${day} ${mon} ${year}, ${hour}:${min} ${dp} IST`;
+  } catch {
+    // Manual UTC+05:30 fallback for minimal JS runtimes
+    const istMs = d.getTime() + 330 * 60 * 1000;
+    const ist = new Date(istMs);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const dd = String(ist.getUTCDate()).padStart(2, "0");
+    const mmm = months[ist.getUTCMonth()];
+    const yyyy = ist.getUTCFullYear();
+    let h = ist.getUTCHours();
+    const min = String(ist.getUTCMinutes()).padStart(2, "0");
+    const dp = h >= 12 ? "PM" : "AM";
+    h = h % 12 || 12;
+    return `${dd} ${mmm} ${yyyy}, ${String(h).padStart(2, "0")}:${min} ${dp} IST`;
+  }
+}
+
+export function getDefaultShowUpiQr(order) {
+  const ch = resolveOrderChannel(order);
+  return ch !== "ZOMATO" && ch !== "SWIGGY";
+}
+
+export function buildUpiPaymentUri(upiId, payeeName, amountRupees) {
+  const cleanUpi = String(upiId ?? "").trim();
+  const cleanPayee = String(payeeName ?? "").trim();
+  const amt = Number(amountRupees);
+  if (!isValidUpiId(cleanUpi) || !cleanPayee || !Number.isFinite(amt) || amt <= 0) {
+    return "";
+  }
+  const pa = encodeURIComponent(cleanUpi);
+  const pn = encodeURIComponent(cleanPayee);
+  return `upi://pay?pa=${pa}&pn=${pn}&am=${amt.toFixed(2)}&cu=INR`;
+}
+
+/**
+ * Exact smart reprint deduplication contract matching Android Phase 4 `UpiValidationHelper`:
+ * - First QR print for order -> "INITIAL"
+ * - Reprint with changed UPI ID or Payee Name -> "REPRINT_UPI_CHANGED"
+ * - Reprint with changed amount -> "REPRINT_AMOUNT_CHANGED"
+ * - Identical reprint -> null (skip duplicate logging!)
+ */
+export function determineNextProofPrintType(lastProof, nextUpiId, nextPayeeName, nextAmountPrinted) {
+  if (!lastProof) return "INITIAL";
+  const lastUpi = String(lastProof.upiId ?? "").trim().toLowerCase();
+  const currUpi = String(nextUpiId ?? "").trim().toLowerCase();
+  const lastPayee = String(lastProof.upiPayeeName ?? "").trim();
+  const currPayee = String(nextPayeeName ?? "").trim();
+  if (lastUpi !== currUpi || lastPayee !== currPayee) {
+    return "REPRINT_UPI_CHANGED";
+  }
+  const lastAmt = Number(lastProof.amountPrinted) || 0;
+  const currAmt = Number(nextAmountPrinted) || 0;
+  if (Math.abs(lastAmt - currAmt) >= 0.005) {
+    return "REPRINT_AMOUNT_CHANGED";
+  }
+  return null;
+}
+
 export function formatDateInputValue(date) {
   const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
   const yyyy = d.getFullYear();
@@ -118,8 +206,10 @@ export function combineDateAndTimeInputs(dateStr, timeStr, fallbackDate) {
  * - Excludes items with status === "canceled"
  * - Uses saved packagingCharge (falls back to 5.0 if missing on PARCEL order)
  * - Uses saved deliveryCharge (defaults to 0.0 on legacy orders missing the field)
- * - Total = active items subtotal + packagingCharge + deliveryCharge
- *   (zero double counting of combo sub-items)
+ * - Includes checked Zomato/Swiggy customer extra fee charges (`customerCharge > 0` only on paper)
+ * - Exposes Free Delivery (0.00) strictly for NORMAL_DELIVERY with deliveryFee <= 0
+ * - Exposes Free Cold Drink (0.00) strictly for Direct Counter channels when enabled
+ * - NEVER exposes any internal shop costs
  */
 export function computeBillSummary(order) {
   const rawItems = Array.isArray(order?.items) ? order.items : [];
@@ -144,6 +234,8 @@ export function computeBillSummary(order) {
 
   const orderType = String(order?.orderType || "").toUpperCase();
   const channel = resolveOrderChannel(order);
+  const isOnline = channel === "ZOMATO" || channel === "SWIGGY";
+
   const hasExplicitPkg = order?.packagingCharge !== undefined && order?.packagingCharge !== null;
   const parsedPkg = hasExplicitPkg ? Number(order.packagingCharge) : NaN;
   const packagingFee = Number.isFinite(parsedPkg)
@@ -152,9 +244,31 @@ export function computeBillSummary(order) {
 
   const hasExplicitDel = order?.deliveryCharge !== undefined && order?.deliveryCharge !== null;
   const parsedDel = hasExplicitDel ? Number(order.deliveryCharge) : NaN;
-  const deliveryFee = Number.isFinite(parsedDel) ? Math.max(0, parsedDel) : 0;
+  const deliveryFee =
+    channel === "NORMAL_DELIVERY" && Number.isFinite(parsedDel)
+      ? Math.max(0, parsedDel)
+      : (!isOnline && Number.isFinite(parsedDel) ? Math.max(0, parsedDel) : 0);
 
-  const grandTotal = itemsSubtotal + packagingFee + deliveryFee;
+  // Zomato/Swiggy custom extra fees: include customerCharge in total, print ONLY when customerCharge > 0
+  const rawExtraFees = isOnline && Array.isArray(order?.onlineExtraFees) ? order.onlineExtraFees : [];
+  const extraFeeLines = [];
+  let extraFeesCustomerTotal = 0;
+  for (const fee of rawExtraFees) {
+    if (!fee) continue;
+    const charge = Number(fee.customerCharge);
+    const cleanName = String(fee.name || "").trim();
+    if (!Number.isFinite(charge) || charge <= 0 || !cleanName) continue;
+    extraFeesCustomerTotal += charge;
+    extraFeeLines.push({ name: cleanName, amount: charge });
+  }
+
+  const showFreeDeliveryRow = channel === "NORMAL_DELIVERY" && deliveryFee <= 0;
+  const freeDrinkName =
+    !isOnline && order?.freeDrinkEnabled === true
+      ? String(order?.freeDrinkName || "").trim()
+      : "";
+
+  const grandTotal = itemsSubtotal + packagingFee + deliveryFee + extraFeesCustomerTotal;
   const storedTotal = Number(order?.totalAmount);
   const hasTotalMismatch =
     Number.isFinite(storedTotal) && Math.abs(grandTotal - storedTotal) > 0.01;
@@ -165,18 +279,23 @@ export function computeBillSummary(order) {
     itemsSubtotal,
     packagingFee,
     deliveryFee,
+    extraFeeLines,
+    extraFeesCustomerTotal,
+    showFreeDeliveryRow,
+    freeDrinkName,
     grandTotal,
     storedTotal: Number.isFinite(storedTotal) ? storedTotal : grandTotal,
     hasTotalMismatch,
     orderType,
-    channel
+    channel,
+    isOnline
   };
 }
 
 /**
  * Computes a deterministic fingerprint of ONLY the printable bill content.
- * Used to detect "Edited Since Print" without false positives from Cook checkboxes,
- * order status transitions (LIVE -> COMPLETED), platformOrderId edits, or internal order notes.
+ * Editing internal shop costs (`packagingCostSnapshot`, `deliveryCostSnapshot`,
+ * `freeDrinkCostSnapshot`, `onlineExtraFees[].shopCost`) NEVER triggers a false "Edited After Print".
  */
 export function computeOrderPrintFingerprint(order) {
   const summary = computeBillSummary(order);
@@ -197,9 +316,17 @@ export function computeOrderPrintFingerprint(order) {
     };
   });
 
+  const normalizedExtra = summary.extraFeeLines.map((line) => ({
+    n: line.name,
+    c: formatMoney(line.amount)
+  }));
+
   return JSON.stringify({
     pkg: formatMoney(summary.packagingFee),
     del: formatMoney(summary.deliveryFee),
+    freeDel: summary.showFreeDeliveryRow ? 1 : 0,
+    drink: summary.freeDrinkName,
+    extra: normalizedExtra,
     tot: formatMoney(summary.grandTotal),
     items: normalizedItems
   });
@@ -218,7 +345,9 @@ export function renderThermalReceiptHtml({
   order,
   settings,
   overrideDate = null,
-  showComboSubItems = false
+  showComboSubItems = false,
+  showPaymentUpiQr = null,
+  upiConfig = DEFAULT_UPI_CONFIG
 }) {
   const shopName = String(settings?.shopName || "Nalam Crispy Bites").trim() || "Nalam Crispy Bites";
   const shopAddress = String(settings?.shopAddress || "").trim();
@@ -269,6 +398,16 @@ export function renderThermalReceiptHtml({
     }
   });
 
+  if (summary.freeDrinkName) {
+    rowsHtml += `
+      <tr class="rcpt-freebie-row">
+        <td class="rcpt-col-sno"></td>
+        <td class="rcpt-col-prod" colspan="3">${escapeHtml(summary.freeDrinkName)}</td>
+        <td class="rcpt-col-val">0.00</td>
+      </tr>
+    `;
+  }
+
   if (summary.packagingFee > 0) {
     rowsHtml += `
       <tr class="rcpt-pkg-row">
@@ -279,7 +418,15 @@ export function renderThermalReceiptHtml({
     `;
   }
 
-  if (summary.deliveryFee > 0) {
+  if (summary.showFreeDeliveryRow) {
+    rowsHtml += `
+      <tr class="rcpt-freebie-row">
+        <td class="rcpt-col-sno"></td>
+        <td class="rcpt-col-prod" colspan="3">Free Delivery</td>
+        <td class="rcpt-col-val">0.00</td>
+      </tr>
+    `;
+  } else if (summary.deliveryFee > 0) {
     rowsHtml += `
       <tr class="rcpt-pkg-row">
         <td class="rcpt-col-sno"></td>
@@ -288,6 +435,36 @@ export function renderThermalReceiptHtml({
       </tr>
     `;
   }
+
+  for (const extra of summary.extraFeeLines) {
+    rowsHtml += `
+      <tr class="rcpt-pkg-row">
+        <td class="rcpt-col-sno"></td>
+        <td class="rcpt-col-prod" colspan="3">${escapeHtml(extra.name)}</td>
+        <td class="rcpt-col-val">${formatMoney(extra.amount)}</td>
+      </tr>
+    `;
+  }
+
+  // Dynamic 100% Offline UPI QR block (hidden cleanly when disabled, invalid UPI ID, or total <= 0)
+  const wantQr = showPaymentUpiQr === null ? getDefaultShowUpiQr(order) : Boolean(showPaymentUpiQr);
+  const activeUpiId = String(upiConfig?.upiId ?? "").trim();
+  const activePayeeName = String(upiConfig?.upiPayeeName ?? "").trim() || shopName;
+  const upiUri =
+    wantQr && summary.grandTotal > 0 && isValidUpiId(activeUpiId)
+      ? buildUpiPaymentUri(activeUpiId, activePayeeName, summary.grandTotal)
+      : "";
+  const qrSvg = upiUri ? renderQrSvg(upiUri, { pixelSize: 148, quietZone: 4 }) : "";
+  const qrHtml = qrSvg
+    ? `
+      <hr class="rcpt-divider" />
+      <div class="rcpt-upi-block">
+        <div class="rcpt-upi-qr">${qrSvg}</div>
+        <div class="rcpt-upi-caption">Scan &amp; Pay &#8377;${formatMoney(summary.grandTotal)} via UPI</div>
+        <div class="rcpt-upi-id">UPI: ${escapeHtml(activeUpiId)}</div>
+      </div>
+    `
+    : "";
 
   const addressHtml = shopAddress
     ? `<p class="rcpt-shop-address">${escapeHtml(shopAddress)}</p>`
@@ -326,6 +503,7 @@ export function renderThermalReceiptHtml({
       </table>
       <hr class="rcpt-divider-solid" />
       <div class="rcpt-total-row">Total : ${formatMoney(summary.grandTotal)}</div>
+      ${qrHtml}
       ${footerHtml}
     </div>
   `;

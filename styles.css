@@ -709,6 +709,23 @@ textarea {
   padding-top: 3px;
 }
 
+.preview-freebie {
+  display: flex;
+  justify-content: space-between;
+  color: #ffd54f;
+  font-size: 12px;
+  font-weight: 700;
+  padding-top: 3px;
+}
+
+.preview-extra {
+  display: flex;
+  justify-content: space-between;
+  color: #ff8a95;
+  font-size: 12px;
+  padding-top: 3px;
+}
+
 .order-total-row {
   display: flex;
   justify-content: space-between;
@@ -1299,6 +1316,52 @@ textarea.form-control {
   font-weight: 700 !important;
 }
 
+.rcpt-freebie-row td {
+  padding-top: 3px !important;
+  border-top: 1px dotted #000000;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  color: #000000 !important;
+}
+
+.rcpt-upi-block {
+  text-align: center;
+  padding: 4px 0 2px;
+  color: #000000;
+}
+
+.rcpt-upi-qr {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0 auto 3px;
+  background: #ffffff;
+}
+
+.rcpt-upi-qr svg {
+  display: block;
+  width: 39mm;
+  height: 39mm;
+  max-width: 100%;
+  shape-rendering: crispEdges;
+}
+
+.rcpt-upi-caption {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #000000;
+  margin-top: 2px;
+  letter-spacing: 0.1px;
+}
+
+.rcpt-upi-id {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #000000;
+  margin-top: 1px;
+  word-break: break-all;
+}
+
 .rcpt-total-row {
   text-align: right;
   font-size: 15px;
@@ -1366,6 +1429,7 @@ textarea.form-control {
 
   .rcpt-table tr,
   .rcpt-total-row,
+  .rcpt-upi-block,
   .rcpt-footer {
     page-break-inside: avoid;
     break-inside: avoid;

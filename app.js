@@ -6,6 +6,8 @@ import {
   query,
   where,
   orderBy,
+  limit,
+  getDocs,
   onSnapshot,
   setDoc,
   serverTimestamp,
@@ -17,8 +19,13 @@ import {
   ORDERS_COLLECTION,
   SETTINGS_COLLECTION,
   SETTINGS_DOC_ID,
+  UPI_CONFIG_COLLECTION,
+  UPI_CONFIG_DOC_ID,
+  UPI_PROOFS_COLLECTION,
+  DEFAULT_UPI_CONFIG,
+  isValidUpiId,
   DEFAULT_SETTINGS
-} from "./firebase-config.js?v=2";
+} from "./firebase-config.js?v=3";
 
 import {
   escapeHtml,
@@ -29,14 +36,17 @@ import {
   toDateSafe,
   formatReceiptDate,
   formatReceiptTime,
+  formatIstTimestampDisplay,
   formatDateInputValue,
   formatTimeInputValue,
   combineDateAndTimeInputs,
+  getDefaultShowUpiQr,
+  determineNextProofPrintType,
   computeBillSummary,
   computeOrderPrintFingerprint,
   renderThermalReceiptHtml,
   buildTestReceiptOrder
-} from "./receipt.js?v=2";
+} from "./receipt.js?v=3";
 
 /* ==========================================================================
    Local Storage Keys (browser-local Printed markers & per-device Auto-Print)
@@ -95,6 +105,9 @@ function saveAutoPrintPreference(enabled) {
    ========================================================================== */
 let db = null;
 let settings = { ...DEFAULT_SETTINGS };
+let upiConfig = { ...DEFAULT_UPI_CONFIG };
+// In-memory cache of last printed proof per orderId (reduces redundant reads; verified vs Firestore when online)
+const lastProofCache = new Map();
 
 let todayDateKey = getLocalDateKey(new Date());
 let activeViewDateKey = todayDateKey; // Today, Yesterday, or any custom YYYY-MM-DD
@@ -183,6 +196,8 @@ const el = {
   custDateInput: document.getElementById("custDateInput"),
   custTimeInput: document.getElementById("custTimeInput"),
   custSubItemsToggle: document.getElementById("custSubItemsToggle"),
+  custUpiQrToggle: document.getElementById("custUpiQrToggle"),
+  custUpiQrDesc: document.getElementById("custUpiQrDesc"),
   customizePreview: document.getElementById("customizePreview"),
 
   // Settings modal
@@ -273,6 +288,7 @@ function init() {
     const app = initializeApp(firebaseConfig);
     db = getFirestore(app);
     subscribeSettings();
+    subscribeUpiConfig();
     subscribeTodayOrders();
     scheduleMidnightRollover();
   } catch (err) {
@@ -456,6 +472,106 @@ function subscribeSettings() {
       // Do not block viewing/printing orders if settings doc rules aren't configured yet
     }
   );
+}
+
+/**
+ * STRICT READ-ONLY subscription to `app_settings/upi_config`.
+ * - Falls back to DEFAULT_UPI_CONFIG only when the doc does not exist yet.
+ * - If doc exists with blank/invalid UPI ID, keeps exact raw value so broken QR hides cleanly.
+ */
+function subscribeUpiConfig() {
+  const upiRef = doc(db, UPI_CONFIG_COLLECTION, UPI_CONFIG_DOC_ID);
+  onSnapshot(
+    upiRef,
+    (snapshot) => {
+      if (snapshot.exists()) {
+        const data = snapshot.data() || {};
+        upiConfig = {
+          upiId: String(data.upiId ?? "").trim(),
+          upiPayeeName: String(data.upiPayeeName ?? "").trim() || DEFAULT_UPI_CONFIG.upiPayeeName
+        };
+      } else {
+        upiConfig = { ...DEFAULT_UPI_CONFIG };
+      }
+      if (!el.customizeModal.classList.contains("hidden")) {
+        refreshCustomizePreview();
+      }
+    },
+    (err) => {
+      console.warn("UPI config listener warning:", err);
+    }
+  );
+}
+
+function generateProofDocId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replaceAll("-", "");
+  }
+  return `prf_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Fire-and-forget deduplicated print proof writer strictly into `order_upi_proofs/{orderId}/logs`.
+ * - Zero writes to `orders` or `app_settings/upi_config`.
+ * - Fails gracefully on brief Wi-Fi drops without ever freezing thermal printing.
+ */
+async function recordUpiPrintProofSafely(order, amountPrinted, activeUpiSnapshot) {
+  if (!db || !order || !order.orderId || order.orderId === "TEST_PRINT") return;
+  const cleanUpiId = String(activeUpiSnapshot?.upiId ?? "").trim();
+  const cleanPayee = String(activeUpiSnapshot?.upiPayeeName ?? "").trim() || DEFAULT_UPI_CONFIG.upiPayeeName;
+  const safeAmt = Number(amountPrinted);
+  if (!isValidUpiId(cleanUpiId) || !Number.isFinite(safeAmt) || safeAmt <= 0) return;
+
+  try {
+    const logsRef = collection(db, UPI_PROOFS_COLLECTION, order.orderId, "logs");
+    let lastProof = lastProofCache.get(order.orderId) || null;
+    try {
+      const latestSnap = await Promise.race([
+        getDocs(query(logsRef, orderBy("printedAt", "desc"), limit(1))),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000))
+      ]);
+      if (latestSnap && !latestSnap.empty) {
+        lastProof = latestSnap.docs[0].data() || null;
+        lastProofCache.set(order.orderId, lastProof);
+      }
+    } catch {
+      // Fall back to in-memory cache if offline/slow
+    }
+
+    const printType = determineNextProofPrintType(lastProof, cleanUpiId, cleanPayee, safeAmt);
+    if (!printType) {
+      recordDiag("info", `UPI proof deduplicated (unchanged) for #${formatOrderNumber(order.orderNumber)}`);
+      return;
+    }
+
+    const proofId = generateProofDocId();
+    const safeOrderNum = Math.max(0, Math.trunc(Number(order.orderNumber) || 0));
+    const printedAtIst = formatIstTimestampDisplay(new Date());
+    const proofPayload = {
+      id: proofId,
+      orderId: String(order.orderId),
+      orderNumber: safeOrderNum,
+      upiId: cleanUpiId,
+      upiPayeeName: cleanPayee,
+      amountPrinted: Number(safeAmt.toFixed(2)),
+      printType,
+      printedAt: serverTimestamp(),
+      printedAtIst
+    };
+
+    // Update cache optimistically so back-to-back identical reprints never double-log
+    lastProofCache.set(order.orderId, {
+      upiId: cleanUpiId,
+      upiPayeeName: cleanPayee,
+      amountPrinted: Number(safeAmt.toFixed(2)),
+      printType
+    });
+
+    await setDoc(doc(logsRef, proofId), proofPayload);
+    recordDiag("info", `UPI proof saved (${printType}) for #${formatOrderNumber(order.orderNumber)}`);
+  } catch (err) {
+    console.warn("Non-blocking UPI proof write warning:", err);
+  }
 }
 
 function subscribeTodayOrders() {
@@ -731,12 +847,14 @@ function executePrintNow({
   kind,
   overrideDate = null,
   showComboSubItems = null,
+  showPaymentUpiQr = null,
   settingsOverride = null
 }) {
   const isTest = kind === "test";
   if (!order) return;
 
-  if (!isTest && computeBillSummary(order).activeItems.length === 0) {
+  const summary = computeBillSummary(order);
+  if (!isTest && summary.activeItems.length === 0) {
     showToast(`No active items to print for #${formatOrderNumber(order.orderNumber)}`, "error");
     return;
   }
@@ -752,12 +870,19 @@ function executePrintNow({
   const effectiveSettings = settingsOverride || settings;
   const effectiveSubItems =
     showComboSubItems === null ? Boolean(effectiveSettings.showComboSubItems) : Boolean(showComboSubItems);
+  const effectiveShowQr =
+    showPaymentUpiQr === null ? getDefaultShowUpiQr(order) : Boolean(showPaymentUpiQr);
+  const upiSnapshot = { ...upiConfig };
+  const willPrintQr =
+    !isTest && effectiveShowQr && summary.grandTotal > 0 && isValidUpiId(upiSnapshot.upiId);
 
   el.printArea.innerHTML = renderThermalReceiptHtml({
     order,
     settings: effectiveSettings,
     overrideDate: kind === "auto" ? null : overrideDate,
-    showComboSubItems: effectiveSubItems
+    showComboSubItems: effectiveSubItems,
+    showPaymentUpiQr: effectiveShowQr,
+    upiConfig: upiSnapshot
   });
 
   // Synchronous layout flush so printArea is painted immediately before window.print()
@@ -770,6 +895,10 @@ function executePrintNow({
   if (!isTest) {
     markOrderPrinted(order);
     renderOrdersView();
+    // Non-blocking deduplicated UPI print proof log (ONLY on actual print trigger, never preview)
+    if (willPrintQr) {
+      void recordUpiPrintProofSafely(order, summary.grandTotal, upiSnapshot);
+    }
   }
 
   const label = isTest ? "Test 3-Inch Print" : `#${formatOrderNumber(order.orderNumber)}`;
@@ -1064,15 +1193,27 @@ function buildOrderCardHtml(order) {
     })
     .join("");
 
+  const freeDrinkHtml = summary.freeDrinkName
+    ? `<div class="preview-freebie"><span>&#127873; ${escapeHtml(summary.freeDrinkName)}</span><span>0.00</span></div>`
+    : "";
+
   const pkgHtml =
     summary.packagingFee > 0
       ? `<div class="preview-pkg"><span>Packaging Fee</span><span>${formatMoney(summary.packagingFee)}</span></div>`
       : "";
 
-  const delHtml =
-    summary.deliveryFee > 0
+  const delHtml = summary.showFreeDeliveryRow
+    ? `<div class="preview-freebie"><span>Free Delivery</span><span>0.00</span></div>`
+    : summary.deliveryFee > 0
       ? `<div class="preview-del"><span>Delivery Charge</span><span>${formatMoney(summary.deliveryFee)}</span></div>`
       : "";
+
+  const extraHtml = summary.extraFeeLines
+    .map(
+      (line) =>
+        `<div class="preview-extra"><span>${escapeHtml(line.name)}</span><span>${formatMoney(line.amount)}</span></div>`
+    )
+    .join("");
 
   const canceledHtml =
     summary.canceledItems.length > 0
@@ -1119,8 +1260,10 @@ function buildOrderCardHtml(order) {
 
       <div class="order-items-preview">
         ${itemsHtml || `<div class="preview-name" style="color:var(--text-muted);">No billable active items</div>`}
+        ${freeDrinkHtml}
         ${pkgHtml}
         ${delHtml}
+        ${extraHtml}
         ${canceledHtml}
       </div>
 
@@ -1163,6 +1306,7 @@ function openCustomizeModal(orderId) {
   el.custDateInput.value = formatDateInputValue(customizingOriginalDate);
   el.custTimeInput.value = formatTimeInputValue(customizingOriginalDate);
   el.custSubItemsToggle.checked = Boolean(settings.showComboSubItems);
+  el.custUpiQrToggle.checked = getDefaultShowUpiQr(order);
 
   refreshCustomizePreview();
   el.customizeModal.classList.remove("hidden");
@@ -1186,6 +1330,17 @@ function refreshCustomizePreview() {
   const summary = computeBillSummary(order);
   el.btnPrintCustomized.disabled = summary.activeItems.length === 0;
 
+  const canShowQr = summary.grandTotal > 0 && isValidUpiId(upiConfig.upiId);
+  el.custUpiQrToggle.disabled = !canShowQr;
+  if (!canShowQr) {
+    el.custUpiQrDesc.textContent =
+      summary.grandTotal <= 0
+        ? "Auto-hidden because bill total is ₹0.00."
+        : "Auto-hidden because active UPI ID is blank or invalid.";
+  } else {
+    el.custUpiQrDesc.textContent = `Encodes ₹${formatMoney(summary.grandTotal)} to ${upiConfig.upiId} (offline SVG).`;
+  }
+
   const overrideDate = combineDateAndTimeInputs(
     el.custDateInput.value,
     el.custTimeInput.value,
@@ -1196,7 +1351,9 @@ function refreshCustomizePreview() {
     order,
     settings,
     overrideDate,
-    showComboSubItems: el.custSubItemsToggle.checked
+    showComboSubItems: el.custSubItemsToggle.checked,
+    showPaymentUpiQr: canShowQr && Boolean(el.custUpiQrToggle.checked),
+    upiConfig
   });
 }
 
@@ -1379,6 +1536,7 @@ function bindEvents() {
   el.custDateInput.addEventListener("input", refreshCustomizePreview);
   el.custTimeInput.addEventListener("input", refreshCustomizePreview);
   el.custSubItemsToggle.addEventListener("change", refreshCustomizePreview);
+  el.custUpiQrToggle.addEventListener("change", refreshCustomizePreview);
   el.btnResetOriginalTime.addEventListener("click", () => {
     if (!customizingOriginalDate) return;
     el.custDateInput.value = formatDateInputValue(customizingOriginalDate);
@@ -1396,12 +1554,14 @@ function bindEvents() {
       customizingOriginalDate
     );
     const showSubs = Boolean(el.custSubItemsToggle.checked);
+    const showQr = !el.custUpiQrToggle.disabled && Boolean(el.custUpiQrToggle.checked);
     closeCustomizeModal();
     executePrintNow({
       order,
       kind: "manual",
       overrideDate,
-      showComboSubItems: showSubs
+      showComboSubItems: showSubs,
+      showPaymentUpiQr: showQr
     });
   });
 
