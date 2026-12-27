@@ -1235,11 +1235,16 @@ textarea.form-control {
   justify-content: space-between;
   align-items: baseline;
   gap: 6px;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #000000;
   margin: 0;
   line-height: 1.15;
+}
+
+.rcpt-meta-no,
+.rcpt-meta-dt {
+  white-space: nowrap;
 }
 
 .rcpt-table {
@@ -1269,12 +1274,12 @@ textarea.form-control {
 }
 
 .rcpt-col-sno {
-  width: 9%;
+  width: 5%;
   text-align: left;
 }
 
 .rcpt-col-prod {
-  width: 43%;
+  width: 51%;
   text-align: left;
   overflow-wrap: break-word;
   word-wrap: break-word;
@@ -1282,19 +1287,19 @@ textarea.form-control {
 }
 
 .rcpt-col-qty {
-  width: 10%;
+  width: 8%;
   text-align: right;
   white-space: nowrap;
 }
 
 .rcpt-col-rate {
-  width: 18%;
+  width: 17%;
   text-align: right;
   white-space: nowrap;
 }
 
 .rcpt-col-val {
-  width: 20%;
+  width: 19%;
   text-align: right;
   white-space: nowrap;
 }
@@ -1329,29 +1334,48 @@ textarea.form-control {
   line-height: 1.15;
 }
 
-.rcpt-upi-block {
-  text-align: center;
+.rcpt-side-bottom {
+  display: flex;
+  align-items: stretch;
+  gap: 3mm;
   padding: 1px 0 0;
   margin: 0;
   color: #000000;
 }
 
-.rcpt-upi-qr {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin: 0 auto 1px;
+.rcpt-side-qr {
+  flex: 0 0 22mm;
+  width: 22mm;
+  height: 22mm;
+  margin: 0;
   padding: 0;
   line-height: 0;
   background: #ffffff;
 }
 
-.rcpt-upi-qr svg {
+.rcpt-side-qr svg {
   display: block;
   width: 22mm;
   height: 22mm;
-  max-width: 100%;
   shape-rendering: crispEdges;
+}
+
+.rcpt-side-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  text-align: right;
+  padding: 0 1px 0 0;
+  margin: 0;
+}
+
+.rcpt-side-upi {
+  width: 100%;
+  margin: 0;
+  padding: 0;
 }
 
 .rcpt-upi-caption {
@@ -1369,7 +1393,18 @@ textarea.form-control {
   color: #000000;
   margin: 1px 0 0;
   line-height: 1.1;
+  overflow-wrap: anywhere;
   word-break: break-all;
+}
+
+.rcpt-side-footer {
+  font-size: 9px;
+  font-weight: 700;
+  color: #000000;
+  margin: 0;
+  padding: 0;
+  line-height: 1.1;
+  overflow-wrap: break-word;
 }
 
 .rcpt-total-row {
@@ -1382,6 +1417,11 @@ textarea.form-control {
   line-height: 1.08;
   letter-spacing: 0.1px;
   white-space: nowrap;
+}
+
+.rcpt-total-row.rcpt-total-side {
+  padding: 0;
+  line-height: 1.05;
 }
 
 .rcpt-footer {
@@ -1442,7 +1482,7 @@ textarea.form-control {
 
   .rcpt-table tr,
   .rcpt-total-row,
-  .rcpt-upi-block,
+  .rcpt-side-bottom,
   .rcpt-footer {
     page-break-inside: avoid;
     break-inside: avoid;

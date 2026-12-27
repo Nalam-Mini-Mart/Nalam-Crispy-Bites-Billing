@@ -9,8 +9,8 @@
 import {
   DEFAULT_UPI_CONFIG,
   isValidUpiId
-} from "./firebase-config.js?v=4";
-import { renderQrSvg } from "./qr-offline.js?v=4";
+} from "./firebase-config.js?v=5";
+import { renderQrSvg } from "./qr-offline.js?v=5";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -455,23 +455,46 @@ export function renderThermalReceiptHtml({
       ? buildUpiPaymentUri(activeUpiId, activePayeeName, summary.grandTotal)
       : "";
   const qrSvg = upiUri ? renderQrSvg(upiUri, { pixelSize: 84, quietZone: 2 }) : "";
-  const qrHtml = qrSvg
-    ? `
-      <hr class="rcpt-divider" />
-      <div class="rcpt-upi-block">
-        <div class="rcpt-upi-qr">${qrSvg}</div>
-        <div class="rcpt-upi-caption">Scan &amp; Pay &#8377;${formatMoney(summary.grandTotal)} via UPI</div>
-        <div class="rcpt-upi-id">UPI: ${escapeHtml(activeUpiId)}</div>
+
+  const isShortSingleLineFooter = Boolean(
+    footerText && !/\r?\n/.test(footerText) && footerText.length <= 42
+  );
+
+  let bottomSectionHtml = "";
+  if (qrSvg) {
+    const inlineFooterHtml = isShortSingleLineFooter
+      ? `<div class="rcpt-side-footer">${escapeHtml(footerText)}</div>`
+      : "";
+    const belowFooterHtml =
+      footerText && !isShortSingleLineFooter
+        ? `<hr class="rcpt-divider" /><div class="rcpt-footer">${escapeHtml(footerText)}</div>`
+        : "";
+    bottomSectionHtml = `
+      <div class="rcpt-side-bottom">
+        <div class="rcpt-side-qr">${qrSvg}</div>
+        <div class="rcpt-side-right">
+          <div class="rcpt-total-row rcpt-total-side">Total : ${formatMoney(summary.grandTotal)}</div>
+          <div class="rcpt-side-upi">
+            <div class="rcpt-upi-caption">Scan &amp; Pay via UPI</div>
+            <div class="rcpt-upi-id">UPI: ${escapeHtml(activeUpiId)}</div>
+          </div>
+          ${inlineFooterHtml}
+        </div>
       </div>
-    `
-    : "";
+      ${belowFooterHtml}
+    `;
+  } else {
+    const fallbackFooterHtml = footerText
+      ? `<hr class="rcpt-divider" /><div class="rcpt-footer">${escapeHtml(footerText)}</div>`
+      : "";
+    bottomSectionHtml = `
+      <div class="rcpt-total-row">Total : ${formatMoney(summary.grandTotal)}</div>
+      ${fallbackFooterHtml}
+    `;
+  }
 
   const addressHtml = shopAddress
     ? `<p class="rcpt-shop-address">${escapeHtml(shopAddress)}</p>`
-    : "";
-
-  const footerHtml = footerText
-    ? `<hr class="rcpt-divider" /><div class="rcpt-footer">${escapeHtml(footerText)}</div>`
     : "";
 
   return `
@@ -480,17 +503,14 @@ export function renderThermalReceiptHtml({
       ${addressHtml}
       <hr class="rcpt-divider" />
       <div class="rcpt-meta-row">
-        <span>No : ${escapeHtml(orderNoLabel)}</span>
-      </div>
-      <div class="rcpt-meta-row">
-        <span>Date : ${escapeHtml(formatReceiptDate(printDate))}</span>
-        <span>Time : ${escapeHtml(formatReceiptTime(printDate))}</span>
+        <span class="rcpt-meta-no">No: ${escapeHtml(orderNoLabel)}</span>
+        <span class="rcpt-meta-dt">${escapeHtml(formatReceiptDate(printDate))} ${escapeHtml(formatReceiptTime(printDate))}</span>
       </div>
       <hr class="rcpt-divider" />
       <table class="rcpt-table">
         <thead>
           <tr>
-            <th class="rcpt-col-sno">SNo</th>
+            <th class="rcpt-col-sno">#</th>
             <th class="rcpt-col-prod">Product</th>
             <th class="rcpt-col-qty">Qty</th>
             <th class="rcpt-col-rate">Rate</th>
@@ -502,9 +522,7 @@ export function renderThermalReceiptHtml({
         </tbody>
       </table>
       <hr class="rcpt-divider-solid" />
-      <div class="rcpt-total-row">Total : ${formatMoney(summary.grandTotal)}</div>
-      ${qrHtml}
-      ${footerHtml}
+      ${bottomSectionHtml}
     </div>
   `;
 }
