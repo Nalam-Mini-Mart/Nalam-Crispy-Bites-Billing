@@ -25,7 +25,7 @@ import {
   DEFAULT_UPI_CONFIG,
   isValidUpiId,
   DEFAULT_SETTINGS
-} from "./firebase-config.js?v=3";
+} from "./firebase-config.js?v=4";
 
 import {
   escapeHtml,
@@ -46,7 +46,7 @@ import {
   computeOrderPrintFingerprint,
   renderThermalReceiptHtml,
   buildTestReceiptOrder
-} from "./receipt.js?v=3";
+} from "./receipt.js?v=4";
 
 /* ==========================================================================
    Local Storage Keys (browser-local Printed markers & per-device Auto-Print)

@@ -9,8 +9,8 @@
 import {
   DEFAULT_UPI_CONFIG,
   isValidUpiId
-} from "./firebase-config.js?v=3";
-import { renderQrSvg } from "./qr-offline.js?v=3";
+} from "./firebase-config.js?v=4";
+import { renderQrSvg } from "./qr-offline.js?v=4";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -454,7 +454,7 @@ export function renderThermalReceiptHtml({
     wantQr && summary.grandTotal > 0 && isValidUpiId(activeUpiId)
       ? buildUpiPaymentUri(activeUpiId, activePayeeName, summary.grandTotal)
       : "";
-  const qrSvg = upiUri ? renderQrSvg(upiUri, { pixelSize: 148, quietZone: 4 }) : "";
+  const qrSvg = upiUri ? renderQrSvg(upiUri, { pixelSize: 84, quietZone: 2 }) : "";
   const qrHtml = qrSvg
     ? `
       <hr class="rcpt-divider" />
